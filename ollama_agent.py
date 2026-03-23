@@ -43,11 +43,20 @@ def save_memory(fact, is_global=False):
         else:
             with open(MEMORY_FILE, 'r') as f: all_memory = json.load(f)
         cwd = "GLOBAL" if is_global else os.getcwd()
-        if any(m['fact'] == fact and m['dir'] == cwd for m in all_memory): return "Fact exists."
+        if any(m['fact'].lower() == fact.lower() and m['dir'] == cwd for m in all_memory): return "Fact exists."
         all_memory.append({"fact": fact, "dir": cwd})
         with open(MEMORY_FILE, 'w') as f: json.dump(all_memory, f, indent=2)
         return f"Saved: {fact}"
     except Exception as e: return f"Error: {e}"
+
+def read_memory(fact):
+    """Searches memory for a specific fact."""
+    try:
+        if not os.path.exists(MEMORY_FILE): return "No memory found."
+        with open(MEMORY_FILE, 'r') as f: all_memory = json.load(f)
+        matches = [f"({m['dir']}) {m['fact']}" for m in all_memory if fact.lower() in m['fact'].lower()]
+        return "\n".join(matches) if matches else f"No matches for '{fact}'."
+    except Exception as e: return str(e)
 
 def delete_memory(index):
     try:
@@ -170,7 +179,6 @@ def web_search(query):
     """Searches the internet for information."""
     try:
         print(f"[*] Searching for: {query}")
-        # Only use ddgs for now as it's the most reliable
         results = DDGS().text(query, max_results=5)
         if not results: return "No results found."
         formatted = "\n".join([f"- {r['title']}: {r['body']}\n  Source: {r['href']}" for r in results])
@@ -185,10 +193,11 @@ tools = [
     {'type': 'function', 'function': {'name': 'run_shell_command', 'description': 'Run shell command.', 'parameters': {'type': 'object', 'properties': {'command': {'type': 'string'}, 'dir_path': {'type': 'string'}}, 'required': ['command']}}},
     {'type': 'function', 'function': {'name': 'ask_user', 'description': 'Ask user.', 'parameters': {'type': 'object', 'properties': {'question': {'type': 'string'}}, 'required': ['question']}}},
     {'type': 'function', 'function': {'name': 'save_memory', 'description': 'Save fact.', 'parameters': {'type': 'object', 'properties': {'fact': {'type': 'string'}, 'is_global': {'type': 'boolean'}}, 'required': ['fact']}}},
-    {'type': 'function', 'function': {'name': 'list_memory', 'description': 'List facts.', 'parameters': {'type': 'object', 'properties': {}}}},
-    {'type': 'function', 'function': {'name': 'delete_memory', 'description': 'Delete fact.', 'parameters': {'type': 'object', 'properties': {'index': {'type': 'integer'}}, 'required': ['index']}}},
+    {'type': 'function', 'function': {'name': 'read_memory', 'description': 'Search memory for a fact.', 'parameters': {'type': 'object', 'properties': {'fact': {'type': 'string'}}, 'required': ['fact']}}},
+    {'type': 'function', 'function': {'name': 'list_memory', 'description': 'List all facts.', 'parameters': {'type': 'object', 'properties': {}}}},
+    {'type': 'function', 'function': {'name': 'delete_memory', 'description': 'Delete a fact.', 'parameters': {'type': 'object', 'properties': {'index': {'type': 'integer'}}, 'required': ['index']}}},
     {'type': 'function', 'function': {'name': 'get_system_info', 'description': 'Get system info.', 'parameters': {'type': 'object', 'properties': {}}}},
-    {'type': 'function', 'function': {'name': 'web_search', 'description': 'Search the web for real-time or external info.', 'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query']}}},
+    {'type': 'function', 'function': {'name': 'web_search', 'description': 'Search the web.', 'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query']}}},
 ]
 
 def parse_manual_tool_call(content):
@@ -199,9 +208,10 @@ def parse_manual_tool_call(content):
             json_str = match.group(1)
             try:
                 data = json.loads(json_str)
-                if 'name' in data and ('arguments' in data or 'parameters' in data):
+                name = data.get('name')
+                if name and ('arguments' in data or 'parameters' in data):
                     args = data.get('arguments') or data.get('parameters')
-                    return [{'function': {'name': data['name'], 'arguments': args}}]
+                    return [{'function': {'name': name, 'arguments': args}}]
             except:
                 count = 0
                 for i, char in enumerate(json_str):
@@ -210,9 +220,10 @@ def parse_manual_tool_call(content):
                     if count == 0:
                         try:
                             data = json.loads(json_str[:i+1])
-                            if 'name' in data and ('arguments' in data or 'parameters' in data):
+                            name = data.get('name')
+                            if name and ('arguments' in data or 'parameters' in data):
                                 args = data.get('arguments') or data.get('parameters')
-                                return [{'function': {'name': data['name'], 'arguments': args}}]
+                                return [{'function': {'name': name, 'arguments': args}}]
                         except: break
     except: pass
     return None
@@ -227,13 +238,12 @@ def run_agent():
     system_prompt = (
         f"You are an expert AI software engineer.\nSYSTEM INFO: {sys_info}\nRELEVANT MEMORY:\n{mem_str}\n\n"
         "RULES:\n"
-        "1. For technical tasks or external info (facts, news), you MUST use a tool.\n"
+        "1. For facts or technical tasks, you MUST use a tool.\n"
         "2. To use a tool, output ONLY the JSON object: {\"name\": \"tool_name\", \"arguments\": {...}}.\n"
-        "3. Your tool JSON MUST use the key 'arguments' (not 'parameters').\n"
-        "4. Use web_search for ANY question where you lack current info (e.g. current events).\n"
-        "5. If web_search returns no relevant info, try a DIFFERENT, more specific query.\n"
-        "6. Your anchor directory is the CWD listed in SYSTEM INFO.\n"
-        "7. Use /init for project onboarding (Read-Only research)."
+        "3. Use 'read_memory' to search for facts about the user.\n"
+        "4. Use 'web_search' for any external information.\n"
+        "5. Your anchor directory is the CWD listed in SYSTEM INFO.\n"
+        "6. Use /init for project onboarding."
     )
     
     messages = [{'role': 'system', 'content': system_prompt}]
@@ -247,12 +257,11 @@ def run_agent():
             is_init = user_input.lower() == "/init"
             if is_init:
                 active_model = MODELS["CODE"]
-                user_input = "TASK: READ-ONLY research scan. 1. list_files 2. read_file 3. save_memory. NO write/shell."
+                user_input = "TASK: READ-ONLY scan. 1. list_files 2. read_file 3. save_memory summary."
             else: active_model = route_request(user_input)
             
             messages.append({'role': 'user', 'content': user_input})
             iterations = 0
-            msg_content = ""
             while iterations < 15:
                 response = ollama.chat(model=active_model, messages=messages, tools=tools)
                 msg = response.get('message', {})
@@ -264,14 +273,17 @@ def run_agent():
                     messages.append(msg)
                     for tool in tool_calls:
                         name, args = tool['function'].get('name'), tool['function'].get('arguments', {})
-                        if is_init and name in ['write_file', 'replace', 'run_shell_command']: result = "Error: Forbidden."
+                        func = globals().get(name)
+                        if not func:
+                            result = f"Error: Tool '{name}' not found."
+                        elif is_init and name in ['write_file', 'replace', 'run_shell_command']: result = "Error: Forbidden."
                         elif name in ['write_file', 'replace', 'run_shell_command', 'delete_memory']:
                             print(f"[*] REQUEST: {name}({json.dumps(args)})")
                             if input("Confirm? (y/n): ").strip().lower() != 'y': result = "Cancelled."
-                            else: result = globals().get(name)(**args)
+                            else: result = func(**args)
                         else:
                             print(f"[*] Executing: {name}({json.dumps(args)})")
-                            result = globals().get(name)(**args)
+                            result = func(**args)
                         print(f"[+] Result: {result}")
                         messages.append({'role': 'tool', 'content': str(result), 'name': name})
                     continue
