@@ -7,6 +7,7 @@ import re
 import subprocess
 import fnmatch
 import platform
+from ddgs import DDGS
 
 # Configuration
 DEFAULT_MODEL = 'qwen2.5-coder:7b'
@@ -37,17 +38,15 @@ def load_memory(current_dir=None):
     except: return []
 
 def save_memory(fact, is_global=False):
-    if not os.path.exists(MEMORY_FILE): all_memory = []
-    else:
-        try:
-            with open(MEMORY_FILE, 'r') as f: all_memory = json.load(f)
-        except: all_memory = []
-    cwd = "GLOBAL" if is_global else os.getcwd()
-    if any(m['fact'] == fact and m['dir'] == cwd for m in all_memory): return "Fact exists."
-    all_memory.append({"fact": fact, "dir": cwd})
     try:
+        if not os.path.exists(MEMORY_FILE): all_memory = []
+        else:
+            with open(MEMORY_FILE, 'r') as f: all_memory = json.load(f)
+        cwd = "GLOBAL" if is_global else os.getcwd()
+        if any(m['fact'] == fact and m['dir'] == cwd for m in all_memory): return "Fact exists."
+        all_memory.append({"fact": fact, "dir": cwd})
         with open(MEMORY_FILE, 'w') as f: json.dump(all_memory, f, indent=2)
-        return "Saved."
+        return f"Saved: {fact}"
     except Exception as e: return f"Error: {e}"
 
 def delete_memory(index):
@@ -70,18 +69,18 @@ def list_memory():
 def proactive_memory_check(user_input, ai_response):
     if "/init" in user_input.lower(): return
     prompt = (
-        "Extract new facts or user preferences. Output JSON list: [{\"fact\": \"...\", \"type\": \"GLOBAL|LOCAL\"}] or 'NONE'.\n"
+        "Extract new facts or user preferences. Output ONLY a JSON list: [{\"fact\": \"...\", \"type\": \"GLOBAL|LOCAL\"}] or 'NONE'.\n"
         f"User: {user_input}\nAI: {ai_response}\n\nFacts:"
     )
     try:
-        response = ollama.chat(model=MODELS["ROUTER"], messages=[{'role': 'user', 'content': prompt}])
+        response = ollama.chat(model=MODELS["CODE"], messages=[{'role': 'user', 'content': prompt}])
         content = response['message']['content'].strip()
         if "NONE" in content.upper(): return
         match = re.search(r'\[.*\]', content, re.DOTALL)
         if match:
             for item in json.loads(match.group()):
                 save_memory(item['fact'], is_global=(item.get('type') == "GLOBAL"))
-                print(f"[*] Auto-saving {item.get('type')} memory: {item['fact']}")
+                print(f"[*] Memory: {item['fact']}")
     except: pass
 
 def route_request(user_input):
@@ -109,16 +108,13 @@ def list_files(dir_path='.', recursive=False):
     try:
         if not dir_path or dir_path == '/path/to/directory': dir_path = '.'
         ignore_patterns = ['.git', '__pycache__', 'venv', 'node_modules', '.vscode', '.gemini']
-        
         if recursive:
             res = []
             for root, dirs, files in os.walk(dir_path):
                 dirs[:] = [d for d in dirs if d not in ignore_patterns and not d.startswith('.')]
-                for d in dirs:
-                    res.append(os.path.relpath(os.path.join(root, d), dir_path) + os.sep)
+                for d in dirs: res.append(os.path.relpath(os.path.join(root, d), dir_path) + os.sep)
                 for f in files:
-                    if not f.startswith('.'):
-                        res.append(os.path.relpath(os.path.join(root, f), dir_path))
+                    if not f.startswith('.'): res.append(os.path.relpath(os.path.join(root, f), dir_path))
             return "\n".join(sorted(res)) if res else "Empty."
         else:
             items = os.listdir(dir_path)
@@ -126,17 +122,13 @@ def list_files(dir_path='.', recursive=False):
             for item in items:
                 if item in ignore_patterns: continue
                 full_path = os.path.join(dir_path, item)
-                if os.path.isdir(full_path):
-                    res.append(item + os.sep)
-                else:
-                    res.append(item)
+                res.append(item + (os.sep if os.path.isdir(full_path) else ""))
             return "\n".join(sorted(res)) if res else "Empty."
     except Exception as e: return str(e)
 
 def read_file(file_path, start_line=None, end_line=None):
     try:
         file_path = file_path.replace('\\', os.sep).replace('/', os.sep)
-        if '/path/to/' in file_path: file_path = os.path.basename(file_path)
         with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
             lines = f.readlines()
         start = (int(start_line) - 1) if start_line else 0
@@ -147,7 +139,6 @@ def read_file(file_path, start_line=None, end_line=None):
 def write_file(file_path, content):
     try:
         file_path = file_path.replace('\\', os.sep).replace('/', os.sep)
-        if '/path/to/' in file_path: file_path = os.path.basename(file_path)
         with open(file_path, 'w', encoding='utf-8') as f:
             f.write(content)
         return f"Wrote to {file_path}"
@@ -161,8 +152,7 @@ def replace(file_path, old_string, new_string, allow_multiple=False):
         if old_string not in content: return "Error: Not found."
         if content.count(old_string) > 1 and not allow_multiple: return "Error: Ambiguous."
         new_content = content.replace(old_string, new_string)
-        with open(file_path, 'w', encoding='utf-8') as f:
-            f.write(new_content)
+        with open(file_path, 'w', encoding='utf-8') as f: f.write(new_content)
         return "Replaced successfully."
     except Exception as e: return str(e)
 
@@ -176,6 +166,17 @@ def ask_user(question):
     print(f"\n[?] Agent: {question}")
     return input("Response: ")
 
+def web_search(query):
+    """Searches the internet for information."""
+    try:
+        print(f"[*] Searching for: {query}")
+        # Only use ddgs for now as it's the most reliable
+        results = DDGS().text(query, max_results=5)
+        if not results: return "No results found."
+        formatted = "\n".join([f"- {r['title']}: {r['body']}\n  Source: {r['href']}" for r in results])
+        return formatted
+    except Exception as e: return f"Error during search: {e}"
+
 tools = [
     {'type': 'function', 'function': {'name': 'list_files', 'description': 'List files.', 'parameters': {'type': 'object', 'properties': {'dir_path': {'type': 'string'}, 'recursive': {'type': 'boolean'}}}}},
     {'type': 'function', 'function': {'name': 'read_file', 'description': 'Read file.', 'parameters': {'type': 'object', 'properties': {'file_path': {'type': 'string'}, 'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}}, 'required': ['file_path']}}},
@@ -187,30 +188,32 @@ tools = [
     {'type': 'function', 'function': {'name': 'list_memory', 'description': 'List facts.', 'parameters': {'type': 'object', 'properties': {}}}},
     {'type': 'function', 'function': {'name': 'delete_memory', 'description': 'Delete fact.', 'parameters': {'type': 'object', 'properties': {'index': {'type': 'integer'}}, 'required': ['index']}}},
     {'type': 'function', 'function': {'name': 'get_system_info', 'description': 'Get system info.', 'parameters': {'type': 'object', 'properties': {}}}},
+    {'type': 'function', 'function': {'name': 'web_search', 'description': 'Search the web for real-time or external info.', 'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query']}}},
 ]
 
 def parse_manual_tool_call(content):
     if not content: return None
     try:
-        # Strategy 1: Look for JSON in code blocks
-        match = re.search(r'```json\s*(\{.*?\})\s*```', content, re.DOTALL)
+        match = re.search(r'(\{.*\})', content, re.DOTALL)
         if match:
-            data = json.loads(match.group(1))
-            if 'name' in data and 'arguments' in data: return [{'function': data}]
-        
-        # Strategy 2: Look for raw JSON starting with { and containing "name" and "arguments"
-        match = re.search(r'(\{.*?\})', content, re.DOTALL)
-        if match:
+            json_str = match.group(1)
             try:
-                data = json.loads(match.group(1))
-                if 'name' in data and 'arguments' in data: return [{'function': data}]
-            except: pass
-            
-        # Strategy 3: Try parsing the whole thing if it's strictly JSON
-        try:
-            data = json.loads(content.strip())
-            if 'name' in data and 'arguments' in data: return [{'function': data}]
-        except: pass
+                data = json.loads(json_str)
+                if 'name' in data and ('arguments' in data or 'parameters' in data):
+                    args = data.get('arguments') or data.get('parameters')
+                    return [{'function': {'name': data['name'], 'arguments': args}}]
+            except:
+                count = 0
+                for i, char in enumerate(json_str):
+                    if char == '{': count += 1
+                    elif char == '}': count -= 1
+                    if count == 0:
+                        try:
+                            data = json.loads(json_str[:i+1])
+                            if 'name' in data and ('arguments' in data or 'parameters' in data):
+                                args = data.get('arguments') or data.get('parameters')
+                                return [{'function': {'name': data['name'], 'arguments': args}}]
+                        except: break
     except: pass
     return None
 
@@ -223,94 +226,61 @@ def run_agent():
 
     system_prompt = (
         f"You are an expert AI software engineer.\nSYSTEM INFO: {sys_info}\nRELEVANT MEMORY:\n{mem_str}\n\n"
-        "RULES:\n1. Answer directly for general chat. Use tools for technical tasks.\n"
-        "2. To use a tool, you MUST output a JSON object like this: {\"name\": \"tool_name\", \"arguments\": {\"arg\": \"val\"}}.\n"
-        "3. Your anchor directory is the CWD listed in SYSTEM INFO.\n"
-        "4. Use /init for onboarding. During onboarding, focus ONLY on research (Read-Only)."
+        "RULES:\n"
+        "1. For technical tasks or external info (facts, news), you MUST use a tool.\n"
+        "2. To use a tool, output ONLY the JSON object: {\"name\": \"tool_name\", \"arguments\": {...}}.\n"
+        "3. Your tool JSON MUST use the key 'arguments' (not 'parameters').\n"
+        "4. Use web_search for ANY question where you lack current info (e.g. current events).\n"
+        "5. If web_search returns no relevant info, try a DIFFERENT, more specific query.\n"
+        "6. Your anchor directory is the CWD listed in SYSTEM INFO.\n"
+        "7. Use /init for project onboarding (Read-Only research)."
     )
     
     messages = [{'role': 'system', 'content': system_prompt}]
     print(f"--- Ollama Agent Ready ---")
     print(f"Connecting to: {host}")
-    print(f"Platform: {platform.system()} ({platform.release()})")
-    print("Commands: /init, \"\"\" (Multiline), exit")
     
     while True:
         try:
             user_input = input("\nYou: ").strip()
-            if not user_input: continue
-            if user_input.lower() in ['exit', 'quit']: break
-            
+            if not user_input or user_input.lower() in ['exit', 'quit']: break
             is_init = user_input.lower() == "/init"
             if is_init:
-                print("[*] Initializing project onboarding...")
                 active_model = MODELS["CODE"]
-                user_input = (
-                    "TASK: Perform a READ-ONLY research scan of this directory.\n"
-                    "1. Use list_files to see the directory contents.\n"
-                    "2. Use read_file to understand entry points and main logic.\n"
-                    "3. Summarize project goals and SAVE this summary to LOCAL memory.\n"
-                    "STRICT: You are FORBIDDEN from using write_file, replace, or run_shell_command. ONLY list_files and read_file."
-                )
-            else:
-                active_model = route_request(user_input)
-            
-            if user_input.startswith('"""'):
-                print("(Multiline Mode: Type \"\"\" to finish)")
-                lines = [user_input.lstrip('"""')]
-                while True:
-                    line = input()
-                    if '"""' in line: lines.append(line.split('"""')[0]); break
-                    lines.append(line)
-                user_input = "\n".join(lines).strip()
+                user_input = "TASK: READ-ONLY research scan. 1. list_files 2. read_file 3. save_memory. NO write/shell."
+            else: active_model = route_request(user_input)
             
             messages.append({'role': 'user', 'content': user_input})
             iterations = 0
-            final_response = ""
-            last_tool_calls = None
-            
+            msg_content = ""
             while iterations < 15:
                 response = ollama.chat(model=active_model, messages=messages, tools=tools)
                 msg = response.get('message', {})
                 msg_content = msg.get('content', '')
-                
                 tool_calls = msg.get('tool_calls') or parse_manual_tool_call(msg_content)
                 
                 if tool_calls:
-                    if tool_calls == last_tool_calls: break
-                    last_tool_calls = tool_calls
                     iterations += 1
                     messages.append(msg)
-                    
                     for tool in tool_calls:
                         name, args = tool['function'].get('name'), tool['function'].get('arguments', {})
-                        tool_id = tool.get('id')
-                        if not name: continue
-                        
-                        if is_init and name in ['write_file', 'replace', 'run_shell_command']:
-                            result = f"Error: {name} is forbidden during research."
+                        if is_init and name in ['write_file', 'replace', 'run_shell_command']: result = "Error: Forbidden."
                         elif name in ['write_file', 'replace', 'run_shell_command', 'delete_memory']:
                             print(f"[*] REQUEST: {name}({json.dumps(args)})")
-                            if input("Confirm? (y/n): ").strip().lower() != 'y': result = "Error: Cancelled."
+                            if input("Confirm? (y/n): ").strip().lower() != 'y': result = "Cancelled."
                             else: result = globals().get(name)(**args)
                         else:
                             print(f"[*] Executing: {name}({json.dumps(args)})")
                             result = globals().get(name)(**args)
-                        
                         print(f"[+] Result: {result}")
-                        tool_msg = {'role': 'tool', 'content': str(result), 'name': name}
-                        if tool_id: tool_msg['tool_call_id'] = tool_id
-                        messages.append(tool_msg)
+                        messages.append({'role': 'tool', 'content': str(result), 'name': name})
                     continue
                 else:
-                    if msg_content:
-                        final_response += msg_content + "\n"
-                        print(f"AI: {msg_content.strip()}")
+                    if msg_content: print(f"AI: {msg_content.strip()}")
                     messages.append(msg)
                     break
-            
-            if final_response: proactive_memory_check(user_input, final_response)
             if len(messages) > 30: messages = [messages[0]] + messages[-20:]
+            proactive_memory_check(user_input, msg_content)
         except KeyboardInterrupt: break
         except Exception as e: print(f"Error: {e}")
 
