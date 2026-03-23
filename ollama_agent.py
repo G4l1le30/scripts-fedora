@@ -32,6 +32,27 @@ def get_system_info():
         "ollama_host": os.environ.get('OLLAMA_HOST', 'localhost (default)')
     })
 
+def get_input(prompt):
+    try:
+        line = input(prompt)
+        if line.strip().startswith('"""'):
+            lines = [line.lstrip()[3:]]
+            if lines[0].strip().endswith('"""') and len(line.strip()) >= 6:
+                return lines[0].strip()[:-3]
+            while True:
+                next_line = input()
+                if next_line.strip().endswith('"""'):
+                    lines.append(next_line.rstrip()[:-3])
+                    break
+                lines.append(next_line)
+            return "\n".join(lines)
+        return line
+    except EOFError:
+        return ""
+    except KeyboardInterrupt:
+        print()
+        return ""
+
 def load_memory(current_dir=None):
     if not os.path.exists(MEMORY_FILE): return []
     try:
@@ -151,7 +172,7 @@ def web_search(query):
 
 def ask_user(question):
     print(f"\n[?] Agent: {question}")
-    return input("Response: ")
+    return get_input("Response: ")
 
 tools = [
     {'type': 'function', 'function': {'name': 'list_files', 'description': 'List files.', 'parameters': {'type': 'object', 'properties': {'dir_path': {'type': 'string'}, 'recursive': {'type': 'boolean'}}}}},
@@ -240,7 +261,7 @@ def run_agent():
     
     while True:
         try:
-            user_input = input("\nYou: ").strip()
+            user_input = get_input("\nYou: ").strip()
             if not user_input or user_input.lower() in ['exit', 'quit']: break
             is_init = user_input.lower() == "/init"
             if is_init:
