@@ -19,13 +19,14 @@ MODELS = {
     "GENERAL": "llama3.1:8b",
 }
 
+def log_shell_equiv(command):
+    """Helper to print what the shell equivalent of a Python action is."""
+    print(f"\033[90m[*] Shell equivalent: {command}\033[0m")
+
 def get_system_info():
-    """Returns detailed system information for AI context."""
     return json.dumps({
         "os": platform.system(),
-        "os_release": platform.release(),
         "shell": os.environ.get('SHELL', os.environ.get('COMSPEC', 'unknown')),
-        "venv": os.environ.get('VIRTUAL_ENV', 'None'),
         "cwd": os.getcwd(),
         "ollama_host": os.environ.get('OLLAMA_HOST', 'localhost (default)')
     })
@@ -50,7 +51,6 @@ def save_memory(fact, is_global=False):
     except Exception as e: return f"Error: {e}"
 
 def read_memory(fact):
-    """Searches memory for a specific fact."""
     try:
         if not os.path.exists(MEMORY_FILE): return "No memory found."
         with open(MEMORY_FILE, 'r') as f: all_memory = json.load(f)
@@ -58,65 +58,11 @@ def read_memory(fact):
         return "\n".join(matches) if matches else f"No matches for '{fact}'."
     except Exception as e: return str(e)
 
-def delete_memory(index):
-    try:
-        with open(MEMORY_FILE, 'r') as f: all_memory = json.load(f)
-        if 0 <= index < len(all_memory):
-            removed = all_memory.pop(index)
-            with open(MEMORY_FILE, 'w') as f: json.dump(all_memory, f, indent=2)
-            return f"Deleted: {removed['fact']}"
-        return "Invalid index."
-    except Exception as e: return str(e)
-
-def list_memory():
-    if not os.path.exists(MEMORY_FILE): return "Empty."
-    try:
-        with open(MEMORY_FILE, 'r') as f: all_memory = json.load(f)
-        return "\n".join([f"[{i}] ({m['dir']}) {m['fact']}" for i, m in enumerate(all_memory)])
-    except: return "Error."
-
-def proactive_memory_check(user_input, ai_response):
-    if "/init" in user_input.lower(): return
-    prompt = (
-        "Extract key facts. RULES:\n"
-        "1. Use 'LOCAL' for project-specific technical details.\n"
-        "2. Use 'GLOBAL' ONLY for user preferences or permanent setup info.\n"
-        "Output ONLY JSON list: [{\"fact\": \"...\", \"type\": \"GLOBAL|LOCAL\"}] or 'NONE'.\n"
-        f"User: {user_input}\nAI: {ai_response}\n\nFacts:"
-    )
-    try:
-        response = ollama.chat(model=MODELS["CODE"], messages=[{'role': 'user', 'content': prompt}])
-        content = response['message']['content'].strip()
-        if "NONE" in content.upper(): return
-        match = re.search(r'\[.*\]', content, re.DOTALL)
-        if match:
-            for item in json.loads(match.group()):
-                save_memory(item['fact'], is_global=(item.get('type') == "GLOBAL"))
-                print(f"[*] Memory: {item['fact']}")
-    except: pass
-
-def route_request(user_input):
-    available = get_available_models()
-    router_name = MODELS["ROUTER"]
-    if not any(router_name in n for n in available): return MODELS["CODE"]
-    prompt = f"Classify as CODE or GENERAL. User: '{user_input[:500]}'\nCategory:"
-    try:
-        response = ollama.chat(model=router_name, messages=[{'role': 'user', 'content': prompt}])
-        category = "GENERAL" if "GENERAL" in response['message']['content'].upper() else "CODE"
-        print(f"[DEBUG] Router: {category}")
-        selected = MODELS.get(category, MODELS["CODE"])
-        if any(selected in n for n in available): return selected
-        return MODELS["CODE"]
-    except: return MODELS["CODE"]
-
-def get_available_models():
-    try:
-        response = ollama.list()
-        models = response.get('models', [])
-        return [m.get('name', m.get('model', '')) if isinstance(m, dict) else str(m) for m in models]
-    except: return []
-
 def list_files(dir_path='.', recursive=False):
+    # Shell Equivalent Logging
+    cmd = "ls -R" if recursive else "ls"
+    log_shell_equiv(f"{cmd} {dir_path}")
+    
     try:
         if not dir_path or dir_path == '/path/to/directory': dir_path = '.'
         ignore_patterns = ['.git', '__pycache__', 'venv', 'node_modules', '.vscode', '.gemini']
@@ -139,6 +85,12 @@ def list_files(dir_path='.', recursive=False):
     except Exception as e: return str(e)
 
 def read_file(file_path, start_line=None, end_line=None):
+    # Shell Equivalent Logging
+    if start_line or end_line:
+        log_shell_equiv(f"sed -n '{start_line or 1},{end_line or \"$\"}p' {file_path}")
+    else:
+        log_shell_equiv(f"cat {file_path}")
+
     try:
         file_path = file_path.replace('\\', os.sep).replace('/', os.sep)
         with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
@@ -149,6 +101,9 @@ def read_file(file_path, start_line=None, end_line=None):
     except Exception as e: return str(e)
 
 def write_file(file_path, content):
+    # Shell Equivalent Logging
+    log_shell_equiv(f"cat << 'EOF' > {file_path}\n{content[:50]}...\nEOF")
+
     try:
         file_path = file_path.replace('\\', os.sep).replace('/', os.sep)
         with open(file_path, 'w', encoding='utf-8') as f:
@@ -157,6 +112,9 @@ def write_file(file_path, content):
     except Exception as e: return str(e)
 
 def replace(file_path, old_string, new_string, allow_multiple=False):
+    # Shell Equivalent Logging
+    log_shell_equiv(f"sed -i 's/{old_string}/{new_string}/g' {file_path}")
+
     try:
         file_path = file_path.replace('\\', os.sep).replace('/', os.sep)
         with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
@@ -169,17 +127,14 @@ def replace(file_path, old_string, new_string, allow_multiple=False):
     except Exception as e: return str(e)
 
 def run_shell_command(command, dir_path='.'):
+    # This one is already a shell command!
+    log_shell_equiv(f"cd {dir_path} && {command}")
     try:
         result = subprocess.run(command, shell=True, cwd=dir_path, capture_output=True, text=True, timeout=60, errors='replace')
         return f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nCode: {result.returncode}"
     except Exception as e: return str(e)
 
-def ask_user(question):
-    print(f"\n[?] Agent: {question}")
-    return input("Response: ")
-
 def web_search(query):
-    """Searches the internet for information."""
     try:
         print(f"[*] Searching for: {query}")
         results = DDGS().text(query, max_results=5)
@@ -187,6 +142,10 @@ def web_search(query):
         formatted = "\n".join([f"- {r['title']}: {r['body']}\n  Source: {r['href']}" for r in results])
         return formatted
     except Exception as e: return f"Error during search: {e}"
+
+def ask_user(question):
+    print(f"\n[?] Agent: {question}")
+    return input("Response: ")
 
 tools = [
     {'type': 'function', 'function': {'name': 'list_files', 'description': 'List files.', 'parameters': {'type': 'object', 'properties': {'dir_path': {'type': 'string'}, 'recursive': {'type': 'boolean'}}}}},
@@ -198,7 +157,6 @@ tools = [
     {'type': 'function', 'function': {'name': 'save_memory', 'description': 'Save fact.', 'parameters': {'type': 'object', 'properties': {'fact': {'type': 'string'}, 'is_global': {'type': 'boolean'}}, 'required': ['fact']}}},
     {'type': 'function', 'function': {'name': 'read_memory', 'description': 'Search memory for a fact.', 'parameters': {'type': 'object', 'properties': {'fact': {'type': 'string'}}, 'required': ['fact']}}},
     {'type': 'function', 'function': {'name': 'list_memory', 'description': 'List all facts.', 'parameters': {'type': 'object', 'properties': {}}}},
-    {'type': 'function', 'function': {'name': 'delete_memory', 'description': 'Delete a fact.', 'parameters': {'type': 'object', 'properties': {'index': {'type': 'integer'}}, 'required': ['index']}}},
     {'type': 'function', 'function': {'name': 'get_system_info', 'description': 'Get system info.', 'parameters': {'type': 'object', 'properties': {}}}},
     {'type': 'function', 'function': {'name': 'web_search', 'description': 'Search the web.', 'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query']}}},
 ]
@@ -231,6 +189,24 @@ def parse_manual_tool_call(content):
     except: pass
     return None
 
+def proactive_memory_check(user_input, ai_response):
+    if "/init" in user_input.lower(): return
+    prompt = (
+        "Extract key facts. Use 'LOCAL' for technical details, 'GLOBAL' for user preferences.\n"
+        "Output ONLY JSON list: [{\"fact\": \"...\", \"type\": \"GLOBAL|LOCAL\"}] or 'NONE'.\n"
+        f"User: {user_input}\nAI: {ai_response}\n\nFacts:"
+    )
+    try:
+        response = ollama.chat(model=MODELS["CODE"], messages=[{'role': 'user', 'content': prompt}])
+        content = response['message']['content'].strip()
+        if "NONE" in content.upper(): return
+        match = re.search(r'\[.*\]', content, re.DOTALL)
+        if match:
+            for item in json.loads(match.group()):
+                save_memory(item['fact'], is_global=(item.get('type') == "GLOBAL"))
+                print(f"[*] Memory: {item['fact']}")
+    except: pass
+
 def run_agent():
     current_dir = os.getcwd()
     sys_info = get_system_info()
@@ -241,12 +217,9 @@ def run_agent():
     system_prompt = (
         f"You are an expert AI software engineer.\nSYSTEM INFO: {sys_info}\nRELEVANT MEMORY:\n{mem_str}\n\n"
         "RULES:\n"
-        "1. For facts or technical tasks, you MUST use a tool.\n"
-        "2. To use a tool, output ONLY the JSON object: {\"name\": \"tool_name\", \"arguments\": {...}}.\n"
-        "3. Use 'read_memory' to search for facts about the user.\n"
-        "4. Use 'web_search' for any external information.\n"
-        "5. Your anchor directory is the CWD listed in SYSTEM INFO.\n"
-        "6. Use /init for project onboarding."
+        "1. Use tools for all technical tasks. 2. Output ONLY the JSON object for tool calls.\n"
+        "3. Use 'read_memory' for user facts. 4. Use 'web_search' for current events.\n"
+        "5. Your anchor directory is the CWD listed in SYSTEM INFO."
     )
     
     messages = [{'role': 'system', 'content': system_prompt}]
@@ -261,10 +234,17 @@ def run_agent():
             if is_init:
                 active_model = MODELS["CODE"]
                 user_input = "TASK: READ-ONLY scan. 1. list_files 2. read_file 3. save_memory summary."
-            else: active_model = route_request(user_input)
+            else:
+                available = get_available_models()
+                router_name = MODELS["ROUTER"]
+                if not any(router_name in n for n in available): active_model = MODELS["CODE"]
+                else:
+                    response = ollama.chat(model=router_name, messages=[{'role': 'user', 'content': f"CODE or GENERAL? '{user_input[:500]}'" }])
+                    active_model = MODELS["GENERAL"] if "GENERAL" in response['message']['content'].upper() else MODELS["CODE"]
             
             messages.append({'role': 'user', 'content': user_input})
             iterations = 0
+            msg_content = ""
             while iterations < 15:
                 response = ollama.chat(model=active_model, messages=messages, tools=tools)
                 msg = response.get('message', {})
@@ -277,10 +257,9 @@ def run_agent():
                     for tool in tool_calls:
                         name, args = tool['function'].get('name'), tool['function'].get('arguments', {})
                         func = globals().get(name)
-                        if not func:
-                            result = f"Error: Tool '{name}' not found."
+                        if not func: result = f"Error: Tool '{name}' not found."
                         elif is_init and name in ['write_file', 'replace', 'run_shell_command']: result = "Error: Forbidden."
-                        elif name in ['write_file', 'replace', 'run_shell_command', 'delete_memory']:
+                        elif name in ['write_file', 'replace', 'run_shell_command']:
                             print(f"[*] REQUEST: {name}({json.dumps(args)})")
                             if input("Confirm? (y/n): ").strip().lower() != 'y': result = "Cancelled."
                             else: result = func(**args)
@@ -298,6 +277,12 @@ def run_agent():
             proactive_memory_check(user_input, msg_content)
         except KeyboardInterrupt: break
         except Exception as e: print(f"Error: {e}")
+
+def get_available_models():
+    try:
+        response = ollama.list()
+        return [m.get('name', m.get('model', '')) if isinstance(m, dict) else str(m) for m in response.get('models', [])]
+    except: return []
 
 if __name__ == "__main__":
     run_agent()
