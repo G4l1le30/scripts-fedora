@@ -87,7 +87,9 @@ def list_files(dir_path='.', recursive=False):
 def read_file(file_path, start_line=None, end_line=None):
     # Shell Equivalent Logging
     if start_line or end_line:
-        log_shell_equiv(f"sed -n '{start_line or 1},{end_line or \"$\"}p' {file_path}")
+        start_val = start_line or 1
+        end_val = end_line or "$"
+        log_shell_equiv(f"sed -n '{start_val},{end_val}p' {file_path}")
     else:
         log_shell_equiv(f"cat {file_path}")
 
