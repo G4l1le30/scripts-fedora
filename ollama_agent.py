@@ -21,7 +21,8 @@ MODELS = {
 
 def log_shell_equiv(command):
     """Helper to print what the shell equivalent of a Python action is."""
-    print(f"\033[90m[*] Shell equivalent: {command}\033[0m")
+    # Using Cyan (\033[96m) for better visibility
+    print(f"\033[96m[*] Shell equivalent: {command}\033[0m")
 
 def get_system_info():
     return json.dumps({
@@ -34,6 +35,7 @@ def get_system_info():
 def load_memory(current_dir=None):
     if not os.path.exists(MEMORY_FILE): return []
     try:
+        if not os.path.exists(MEMORY_FILE): return []
         with open(MEMORY_FILE, 'r') as f: all_memory = json.load(f)
         return [item['fact'] for item in all_memory if not item.get('dir') or item.get('dir') == "GLOBAL" or item.get('dir') == current_dir]
     except: return []
@@ -121,8 +123,10 @@ def replace(file_path, old_string, new_string, allow_multiple=False):
         file_path = file_path.replace('\\', os.sep).replace('/', os.sep)
         with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
             content = f.read()
-        if old_string not in content: return "Error: Not found."
-        if content.count(old_string) > 1 and not allow_multiple: return "Error: Ambiguous."
+        if old_string not in content: 
+            return f"Error: The text '{old_string}' was not found inside the file."
+        if content.count(old_string) > 1 and not allow_multiple: 
+            return "Error: Multiple occurrences found. Use allow_multiple=True."
         new_content = content.replace(old_string, new_string)
         with open(file_path, 'w', encoding='utf-8') as f: f.write(new_content)
         return "Replaced successfully."
@@ -209,6 +213,12 @@ def proactive_memory_check(user_input, ai_response):
                 print(f"[*] Memory: {item['fact']}")
     except: pass
 
+def get_available_models():
+    try:
+        response = ollama.list()
+        return [m.get('name', m.get('model', '')) if isinstance(m, dict) else str(m) for m in response.get('models', [])]
+    except: return []
+
 def run_agent():
     current_dir = os.getcwd()
     sys_info = get_system_info()
@@ -279,12 +289,6 @@ def run_agent():
             proactive_memory_check(user_input, msg_content)
         except KeyboardInterrupt: break
         except Exception as e: print(f"Error: {e}")
-
-def get_available_models():
-    try:
-        response = ollama.list()
-        return [m.get('name', m.get('model', '')) if isinstance(m, dict) else str(m) for m in response.get('models', [])]
-    except: return []
 
 if __name__ == "__main__":
     run_agent()
