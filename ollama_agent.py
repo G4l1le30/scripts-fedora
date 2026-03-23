@@ -78,7 +78,10 @@ def list_memory():
 def proactive_memory_check(user_input, ai_response):
     if "/init" in user_input.lower(): return
     prompt = (
-        "Extract new facts or user preferences. Output ONLY a JSON list: [{\"fact\": \"...\", \"type\": \"GLOBAL|LOCAL\"}] or 'NONE'.\n"
+        "Extract key facts. RULES:\n"
+        "1. Use 'LOCAL' for project-specific technical details.\n"
+        "2. Use 'GLOBAL' ONLY for user preferences or permanent setup info.\n"
+        "Output ONLY JSON list: [{\"fact\": \"...\", \"type\": \"GLOBAL|LOCAL\"}] or 'NONE'.\n"
         f"User: {user_input}\nAI: {ai_response}\n\nFacts:"
     )
     try:
