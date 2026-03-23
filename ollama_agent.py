@@ -192,10 +192,25 @@ tools = [
 def parse_manual_tool_call(content):
     if not content: return None
     try:
+        # Strategy 1: Look for JSON in code blocks
         match = re.search(r'```json\s*(\{.*?\})\s*```', content, re.DOTALL)
         if match:
             data = json.loads(match.group(1))
             if 'name' in data and 'arguments' in data: return [{'function': data}]
+        
+        # Strategy 2: Look for raw JSON starting with { and containing "name" and "arguments"
+        match = re.search(r'(\{.*?\})', content, re.DOTALL)
+        if match:
+            try:
+                data = json.loads(match.group(1))
+                if 'name' in data and 'arguments' in data: return [{'function': data}]
+            except: pass
+            
+        # Strategy 3: Try parsing the whole thing if it's strictly JSON
+        try:
+            data = json.loads(content.strip())
+            if 'name' in data and 'arguments' in data: return [{'function': data}]
+        except: pass
     except: pass
     return None
 
@@ -209,8 +224,9 @@ def run_agent():
     system_prompt = (
         f"You are an expert AI software engineer.\nSYSTEM INFO: {sys_info}\nRELEVANT MEMORY:\n{mem_str}\n\n"
         "RULES:\n1. Answer directly for general chat. Use tools for technical tasks.\n"
-        "2. Your anchor directory is the CWD listed in SYSTEM INFO.\n"
-        "3. Use /init for onboarding. During onboarding, focus ONLY on research (Read-Only)."
+        "2. To use a tool, you MUST output a JSON object like this: {\"name\": \"tool_name\", \"arguments\": {\"arg\": \"val\"}}.\n"
+        "3. Your anchor directory is the CWD listed in SYSTEM INFO.\n"
+        "4. Use /init for onboarding. During onboarding, focus ONLY on research (Read-Only)."
     )
     
     messages = [{'role': 'system', 'content': system_prompt}]
@@ -234,7 +250,7 @@ def run_agent():
                     "1. Use list_files to see the directory contents.\n"
                     "2. Use read_file to understand entry points and main logic.\n"
                     "3. Summarize project goals and SAVE this summary to LOCAL memory.\n"
-                    "STRICT: You are FORBIDDEN from using write_file, replace, or run_shell_command."
+                    "STRICT: You are FORBIDDEN from using write_file, replace, or run_shell_command. ONLY list_files and read_file."
                 )
             else:
                 active_model = route_request(user_input)
@@ -257,9 +273,9 @@ def run_agent():
                 response = ollama.chat(model=active_model, messages=messages, tools=tools)
                 msg = response.get('message', {})
                 msg_content = msg.get('content', '')
-                if msg_content: final_response += msg_content + "\n"
                 
                 tool_calls = msg.get('tool_calls') or parse_manual_tool_call(msg_content)
+                
                 if tool_calls:
                     if tool_calls == last_tool_calls: break
                     last_tool_calls = tool_calls
@@ -287,7 +303,9 @@ def run_agent():
                         messages.append(tool_msg)
                     continue
                 else:
-                    if msg_content: print(f"AI: {msg_content.strip()}")
+                    if msg_content:
+                        final_response += msg_content + "\n"
+                        print(f"AI: {msg_content.strip()}")
                     messages.append(msg)
                     break
             
