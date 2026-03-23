@@ -135,10 +135,8 @@ def list_files(dir_path='.', recursive=False):
 
 def read_file(file_path, start_line=None, end_line=None):
     try:
-        # Cross-platform path handling
         file_path = file_path.replace('\\', os.sep).replace('/', os.sep)
         if '/path/to/' in file_path: file_path = os.path.basename(file_path)
-        
         with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
             lines = f.readlines()
         start = (int(start_line) - 1) if start_line else 0
@@ -170,7 +168,6 @@ def replace(file_path, old_string, new_string, allow_multiple=False):
 
 def run_shell_command(command, dir_path='.'):
     try:
-        # Use shell=True for flexibility, but handle output encoding
         result = subprocess.run(command, shell=True, cwd=dir_path, capture_output=True, text=True, timeout=60, errors='replace')
         return f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nCode: {result.returncode}"
     except Exception as e: return str(e)
@@ -180,16 +177,16 @@ def ask_user(question):
     return input("Response: ")
 
 tools = [
-    {'type': 'function', 'function': {'name': 'list_files', 'description': 'List files. Use recursive=true for a deep scan.', 'parameters': {'type': 'object', 'properties': {'dir_path': {'type': 'string'}, 'recursive': {'type': 'boolean'}}}}},
+    {'type': 'function', 'function': {'name': 'list_files', 'description': 'List files.', 'parameters': {'type': 'object', 'properties': {'dir_path': {'type': 'string'}, 'recursive': {'type': 'boolean'}}}}},
     {'type': 'function', 'function': {'name': 'read_file', 'description': 'Read file.', 'parameters': {'type': 'object', 'properties': {'file_path': {'type': 'string'}, 'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}}, 'required': ['file_path']}}},
     {'type': 'function', 'function': {'name': 'write_file', 'description': 'Write file.', 'parameters': {'type': 'object', 'properties': {'file_path': {'type': 'string'}, 'content': {'type': 'string'}}, 'required': ['file_path', 'content']}}},
     {'type': 'function', 'function': {'name': 'replace', 'description': 'Surgical edit.', 'parameters': {'type': 'object', 'properties': {'file_path': {'type': 'string'}, 'old_string': {'type': 'string'}, 'new_string': {'type': 'string'}, 'allow_multiple': {'type': 'boolean'}}, 'required': ['file_path', 'old_string', 'new_string']}}},
-    {'type': 'function', 'function': {'name': 'run_shell_command', 'description': 'Run shell command. Be careful with OS-specific syntax.', 'parameters': {'type': 'object', 'properties': {'command': {'type': 'string'}, 'dir_path': {'type': 'string'}}, 'required': ['command']}}},
-    {'type': 'function', 'function': {'name': 'ask_user', 'description': 'Ask user for clarification.', 'parameters': {'type': 'object', 'properties': {'question': {'type': 'string'}}, 'required': ['question']}}},
-    {'type': 'function', 'function': {'name': 'save_memory', 'description': 'Save a fact to memory.', 'parameters': {'type': 'object', 'properties': {'fact': {'type': 'string'}, 'is_global': {'type': 'boolean'}}, 'required': ['fact']}}},
-    {'type': 'function', 'function': {'name': 'list_memory', 'description': 'List memories.', 'parameters': {'type': 'object', 'properties': {}}}}},
-    {'type': 'function', 'function': {'name': 'delete_memory', 'description': 'Delete memory.', 'parameters': {'type': 'object', 'properties': {'index': {'type': 'integer'}}, 'required': ['index']}}},
-    {'type': 'function', 'function': {'name': 'get_system_info', 'description': 'Get OS and connection info.', 'parameters': {'type': 'object', 'properties': {}}}},
+    {'type': 'function', 'function': {'name': 'run_shell_command', 'description': 'Run shell command.', 'parameters': {'type': 'object', 'properties': {'command': {'type': 'string'}, 'dir_path': {'type': 'string'}}, 'required': ['command']}}},
+    {'type': 'function', 'function': {'name': 'ask_user', 'description': 'Ask user.', 'parameters': {'type': 'object', 'properties': {'question': {'type': 'string'}}, 'required': ['question']}}},
+    {'type': 'function', 'function': {'name': 'save_memory', 'description': 'Save fact.', 'parameters': {'type': 'object', 'properties': {'fact': {'type': 'string'}, 'is_global': {'type': 'boolean'}}, 'required': ['fact']}}},
+    {'type': 'function', 'function': {'name': 'list_memory', 'description': 'List facts.', 'parameters': {'type': 'object', 'properties': {}}}},
+    {'type': 'function', 'function': {'name': 'delete_memory', 'description': 'Delete fact.', 'parameters': {'type': 'object', 'properties': {'index': {'type': 'integer'}}, 'required': ['index']}}},
+    {'type': 'function', 'function': {'name': 'get_system_info', 'description': 'Get system info.', 'parameters': {'type': 'object', 'properties': {}}}},
 ]
 
 def parse_manual_tool_call(content):
