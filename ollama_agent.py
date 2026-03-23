@@ -251,8 +251,10 @@ def run_agent():
         f"You are an expert AI software engineer.\nSYSTEM INFO: {sys_info}\nRELEVANT MEMORY:\n{mem_str}\n\n"
         "RULES:\n"
         "1. Use tools for all technical tasks. 2. Output ONLY the JSON object for tool calls.\n"
-        "3. Use 'read_memory' for user facts. 4. Use 'web_search' for current events.\n"
-        "5. Your anchor directory is the CWD listed in SYSTEM INFO."
+        "3. If you have enough information to answer, provide the final answer as plain text.\n"
+        "4. Use 'read_memory' ONLY for user-specific facts, not general knowledge.\n"
+        "5. Use 'web_search' for current events or unknown facts.\n"
+        "6. Your anchor directory is the CWD listed in SYSTEM INFO."
     )
     
     messages = [{'role': 'system', 'content': system_prompt}]
@@ -278,6 +280,7 @@ def run_agent():
             messages.append({'role': 'user', 'content': user_input})
             iterations = 0
             msg_content = ""
+            executed_calls = set()
             while iterations < 15:
                 response = ollama.chat(model=active_model, messages=messages, tools=tools)
                 msg = response.get('message', {})
@@ -289,16 +292,21 @@ def run_agent():
                     messages.append(msg)
                     for tool in tool_calls:
                         name, args = tool['function'].get('name'), tool['function'].get('arguments', {})
-                        func = globals().get(name)
-                        if not func: result = f"Error: Tool '{name}' not found."
-                        elif is_init and name in ['write_file', 'replace', 'run_shell_command']: result = "Error: Forbidden."
-                        elif name in ['write_file', 'replace', 'run_shell_command']:
-                            print(f"[*] REQUEST: {name}({json.dumps(args)})")
-                            if input("Confirm? (y/n): ").strip().lower() != 'y': result = "Cancelled."
-                            else: result = func(**args)
+                        call_key = f"{name}:{json.dumps(args, sort_keys=True)}"
+                        if call_key in executed_calls:
+                            result = f"Error: You already called {name} with these arguments. Use the information you already have."
                         else:
-                            print(f"[*] Executing: {name}({json.dumps(args)})")
-                            result = func(**args)
+                            executed_calls.add(call_key)
+                            func = globals().get(name)
+                            if not func: result = f"Error: Tool '{name}' not found."
+                            elif is_init and name in ['write_file', 'replace', 'run_shell_command']: result = "Error: Forbidden."
+                            elif name in ['write_file', 'replace', 'run_shell_command']:
+                                print(f"[*] REQUEST: {name}({json.dumps(args)})")
+                                if input("Confirm? (y/n): ").strip().lower() != 'y': result = "Cancelled."
+                                else: result = func(**args)
+                            else:
+                                print(f"[*] Executing: {name}({json.dumps(args)})")
+                                result = func(**args)
                         print(f"[+] Result: {result}")
                         messages.append({'role': 'tool', 'content': str(result), 'name': name})
                     continue
