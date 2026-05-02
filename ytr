@@ -97,7 +97,7 @@ def main():
         transcript_text = get_transcript(video_id)
 
         if args.output:
-            with open(args.output, "w", encoding="utf-8") as f:
+            with open(args.output.strip(), "w", encoding="utf-8") as f:
                 f.write(transcript_text)
             print(f"✅ Transcript saved to {args.output}")
         else:

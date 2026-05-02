@@ -1,0 +1,19 @@
+# Senin (Monday) 12:30 window
+30,45,50,55 12,13,14 * * 1 /Users/mac/scripts/run_login.sh --lecture "Sistem Komputasi Terdistribusi"
+
+# Selasa (Tuesday) 10:30 window
+30,45 10,11 * * 2 /Users/mac/scripts/run_login.sh --lecture "DecSecOps"
+
+# Rabu (Wednesday)
+00,30,45 07,08 * * 3 /Users/mac/scripts/run_login.sh --lecture "Penjaminan Kualitas Perangkat Lunak"
+35,55 09,10 * * 3 /Users/mac/scripts/run_login.sh --lecture "Administrasi Sistem Server"
+30,45,46 12,13 * * 3 /Users/mac/scripts/run_login.sh --lecture "Pengujian Perangkat Lunak"
+
+# Kamis (Thursday) 08:45 window
+45,59 08,09 * * 4 /Users/mac/scripts/run_login.sh --lecture "DevSecOps"
+
+# Jumat (Friday)
+30,47,50 8,9,13 * * 5 /Users/mac/scripts/run_login.sh --lecture "Capstone Project"
+
+# Sabtu (Saturday - testing)
+30 10 * * 6 /Users/mac/scripts/run_login.sh

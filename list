@@ -1,0 +1,31 @@
+# File Scanner Script
+import os
+
+def scan_directory(path):
+    try:
+        files = os.listdir(path)
+        print(f"\nScanning directory: {path}\n")
+
+        for file in files:
+            full_path = os.path.join(path, file)
+
+            if os.path.isfile(full_path):
+                size = os.path.getsize(full_path)
+                print(f"[FILE] {file} - {size} bytes")
+            elif os.path.isdir(full_path):
+                print(f"[DIR ] {file}")
+
+    except Exception as e:
+        print(f"Error: {e}")
+
+def main():
+    path = input("Enter directory path: ")
+
+    if os.path.exists(path):
+        scan_directory(path)
+    else:
+        print("Invalid path!")
+
+if __name__ == "__main__":
+    main()
+

@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import re
+from bs4 import BeautifulSoup
+from markdownify import markdownify as md
+
+
+def clean_html(html_content):
+    """Pre-processes HTML to remove noise and fix structural issues before MD conversion."""
+    soup = BeautifulSoup(html_content, "html.parser")
+
+    # 1. Remove buttons (usually glossary terms or 'copy' icons)
+    for button in soup.find_all("button"):
+        button.decompose()
+
+    # 2. Remove lottie-players or other non-standard visuals
+    for lottie in soup.find_all("lottie-player"):
+        lottie.decompose()
+
+    # 3. FIX: Unwrap <h3> tags that wrap block-level elements (paragraphs, lists)
+    # This is common in THM's 'callout' boxes which break Markdown rendering
+    for h3 in soup.find_all("h3"):
+        if h3.find(["p", "ul", "ol", "div"]):
+            # If it's a header wrapping a block, replace the header with just its contents
+            h3.unwrap()
+
+    # 4. Remove spans with specific fonts that just add styling noise
+    for span in soup.find_all("span"):
+        if span.get("style") and "font-family" in span.get("style"):
+            span.unwrap()
+
+    return str(soup)
+
+
+def convert_to_md(scraped_dir, output_dir="obsidian_notes"):
+    """Converts scraped THM HTML files into a single Obsidian-ready Markdown file."""
+    os.makedirs(output_dir, exist_ok=True)
+
+    # Iterate through each room directory
+    for room_folder in os.listdir(scraped_dir):
+        room_path = os.path.join(scraped_dir, room_folder)
+        if not os.path.isdir(room_path):
+            continue
+
+        data_json_path = os.path.join(room_path, "data.json")
+        if not os.path.exists(data_json_path):
+            # Try to find data.json one level deeper if it's a module
+            continue
+
+        with open(data_json_path, "r", encoding="utf-8") as f:
+            room_data = json.load(f)
+
+        room_name = room_data.get("room", room_folder)
+        print(f"[*] Converting Room: {room_name}")
+
+        # Create the markdown file
+        md_filename = f"{room_folder}.md"
+        md_path = os.path.join(output_dir, md_filename)
+
+        with open(md_path, "w", encoding="utf-8") as f_md:
+            # Header section
+            f_md.write(f"# {room_name}\n\n")
+            f_md.write(
+                f"**Source:** [TryHackMe](https://tryhackme.com/room/{room_folder})\n\n---\n\n"
+            )
+
+            # Tasks
+            for task in sorted(
+                room_data.get("tasks", []), key=lambda x: int(x["task_no"])
+            ):
+                task_no = task["task_no"]
+                task_title = task["title"]
+                task_file = task["file"]
+
+                f_md.write(f"## Task {task_no}: {task_title}\n\n")
+
+                task_html_path = os.path.join(room_path, task_file)
+                if os.path.exists(task_html_path):
+                    with open(task_html_path, "r", encoding="utf-8") as f_html:
+                        html_content = f_html.read()
+
+                        # PRE-PROCESS HTML
+                        cleaned_html = clean_html(html_content)
+
+                        # CONVERT TO MD
+                        markdown_content = md(cleaned_html, heading_style="ATX")
+
+                        # POST-PROCESS MD
+                        # 1. Fix relative image paths
+                        markdown_content = markdown_content.replace(
+                            "![](/static/", "![](https://tryhackme.com/static/"
+                        )
+
+                        # 2. Remove massive base64 SVG strings
+                        markdown_content = re.sub(
+                            r"!\[.*?\]\(data:image\/svg\+xml;base64,.*?\)",
+                            "",
+                            markdown_content,
+                        )
+
+                        # 3. Fix double escaping of underscores
+                        markdown_content = markdown_content.replace("\\_", "_")
+
+                        # 4. Clean up multiple blank lines
+                        markdown_content = re.sub(r'\n{3,}', '\n\n', markdown_content)
+
+                        f_md.write(markdown_content)
+                        f_md.write("\n\n---\n\n")
+                else:
+                    f_md.write(f"> [!WARNING] Task file {task_file} missing.\n\n")
+
+        print(f"    [+] Created {md_path}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Convert THM Scraped HTML to Obsidian Markdown"
+    )
+    parser.add_argument(
+        "--dir", default="scraped_content", help="Input directory (where rooms are)"
+    )
+    parser.add_argument(
+        "--out", default="obsidian_notes", help="Output Obsidian vault directory"
+    )
+    args = parser.parse_args()
+
+    # Check if we are pointing directly at a room folder
+    if os.path.exists(os.path.join(args.dir, "data.json")):
+        parent_dir = os.path.dirname(args.dir.rstrip('/'))
+        convert_to_md(parent_dir if parent_dir else ".", args.out)
+    else:
+        # Standard logic for directory with multiple rooms/modules
+        has_subdirs = any(
+            os.path.isdir(os.path.join(args.dir, d)) for d in os.listdir(args.dir)
+        )
+        if has_subdirs:
+            for item in os.listdir(args.dir):
+                item_path = os.path.join(args.dir, item)
+                if not os.path.isdir(item_path):
+                    continue
+
+                if os.path.exists(os.path.join(item_path, "data.json")):
+                    convert_to_md(args.dir, args.out)
+                    break
+                else:
+                    convert_to_md(item_path, os.path.join(args.out, item))
+        else:
+            print("[!] No directories found in input path.")

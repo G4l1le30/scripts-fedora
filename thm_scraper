@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+import asyncio
+import os
+import json
+import argparse
+import random
+import re
+from playwright.async_api import async_playwright
+
+def sanitize_filename(name):
+    """Cleans a string to be safe for a filename."""
+    # Remove HTML tags if any
+    name = re.sub(r'<[^>]+>', '', name)
+    # Replace spaces and special chars with underscores
+    name = re.sub(r'[^a-zA-Z0-9\s-]', '', name).strip().replace(' ', '_').lower()
+    return name[:50] # Limit length
+
+async def human_delay(min_sec=1, max_sec=3):
+    """Adds a randomized delay to mimic human behavior."""
+    await asyncio.sleep(random.uniform(min_sec, max_sec))
+
+async def scroll_to_bottom(page):
+    """Scrolls down the page to trigger dynamic loading of tasks."""
+    print("[*] Scrolling to trigger lazy loading...")
+    await page.evaluate("window.scrollTo(0, document.body.scrollHeight/2)")
+    await human_delay(1, 2)
+    await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    await human_delay(2, 4)
+
+async def scrape_thm(url, session_cookie=None, output_dir="scraped_content"):
+    async with async_playwright() as p:
+        try:
+            browser = await p.chromium.launch(headless=True)
+        except Exception as e:
+            print(f"[!] Failed to launch browser: {e}")
+            return
+            
+        context = await browser.new_context(
+            user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            viewport={'width': 1280, 'height': 800}
+        )
+        
+        if session_cookie:
+            print("[*] Setting session cookie...")
+            await context.add_cookies([{
+                "name": "connect.sid",
+                "value": session_cookie,
+                "domain": "tryhackme.com",
+                "path": "/",
+                "httpOnly": True,
+                "secure": True,
+                "sameSite": "Lax"
+            }])
+
+        page = await context.new_page()
+        
+        print(f"[*] Navigating to {url}...")
+        await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        
+        # Give it a long initial wait for stability
+        print("[*] Initial wait for page stability...")
+        await asyncio.sleep(8)
+        
+        if "/module/" in url:
+            await scrape_module(page, output_dir, session_cookie)
+        elif "/room/" in url:
+            await scrape_room(page, output_dir)
+        else:
+            print("[!] Unknown URL type. Please provide a module or room URL.")
+            
+        await browser.close()
+
+async def scrape_module(page, output_dir, session_cookie):
+    try:
+        # Try multiple selectors for module title
+        title_el = await page.query_selector("h1")
+        if title_el:
+            title = await title_el.inner_text()
+        else:
+            title = "Unknown Module"
+    except:
+        title = "Unknown Module"
+    
+    print(f"[*] Module Title: {title}")
+    
+    # Fallback for folder name if title failed
+    folder_name = sanitize_filename(title)
+    if folder_name == "unknown_module":
+        folder_name = page.url.split("/")[-1]
+
+    module_dir = os.path.join(output_dir, folder_name)
+    os.makedirs(module_dir, exist_ok=True)
+    
+    # Save module page
+    html_content = await page.content()
+    with open(os.path.join(module_dir, "module_page.html"), "wb") as f:
+        f.write(html_content.encode("utf-8"))
+    
+    room_links = await page.eval_on_selector_all("a[href*='/room/']", "elements => elements.map(e => e.href)")
+    room_links = sorted(list(set(room_links)))
+    
+    print(f"[*] Found {len(room_links)} rooms. Scraping them...")
+    for link in room_links:
+        wait_time = random.uniform(5, 12)
+        print(f"[*] Waiting {wait_time:.1f}s before next room...")
+        await asyncio.sleep(wait_time)
+        
+        print(f"[*] Navigating to room: {link}")
+        await page.goto(link, wait_until="domcontentloaded", timeout=60000)
+        await scrape_room(page, module_dir)
+
+async def scrape_room(page, output_dir):
+    try:
+        # Improved title detection
+        await page.wait_for_selector("h1", timeout=15000)
+        title = await page.inner_text("h1")
+    except:
+        # Fallback to meta title or URL
+        try:
+            title = await page.title()
+            title = title.split("|")[0].strip()
+        except:
+            title = page.url.split("/")[-1]
+    
+    print(f"[*] Room Title: {title}")
+    room_dir = os.path.join(output_dir, sanitize_filename(title))
+    os.makedirs(room_dir, exist_ok=True)
+
+    await scroll_to_bottom(page)
+    
+    join_button = await page.query_selector("button:has-text('Join Room')")
+    if join_button:
+        print("[*] Clicking 'Join Room'...")
+        await join_button.click()
+        await human_delay(3, 5)
+        await scroll_to_bottom(page)
+
+    print("[*] Waiting for tasks to load...")
+    try:
+        await page.wait_for_selector("[id^='header-']", timeout=15000)
+    except:
+        print("    [!] Warning: Task headers not found.")
+
+    all_headers = await page.query_selector_all("[id^='header-']")
+    print(f"[*] Found {len(all_headers)} tasks.")
+    tasks_data = []
+    
+    for header in all_headers:
+        task_id = await header.get_attribute("id")
+        task_no = await header.get_attribute("data-task-no")
+        task_title_full = await header.inner_text()
+        
+        # Clean title: Remove "Task X" prefix and keep the name
+        task_name = task_title_full.split("\n")[-1].strip()
+        if not task_name or task_name.lower().startswith("task"):
+            # Try to find the span that actually holds the title
+            title_span = await header.query_selector("span[class*='jRSGAg'], [data-testid^='title-']")
+            if title_span:
+                task_name = await title_span.inner_text()
+            else:
+                task_name = task_title_full.replace(f"Task {task_no}", "").strip()
+
+        print(f"  [+] Processing Task {task_no}: {task_name}")
+        
+        await human_delay(1, 2)
+        
+        try:
+            await header.scroll_into_view_if_needed()
+            is_expanded = await header.get_attribute("aria-expanded")
+            if is_expanded == "false":
+                await header.click()
+                await human_delay(1, 2)
+        except:
+            pass
+            
+        content_el = await page.query_selector(f"#content-{task_no}")
+        if not content_el:
+            content_el_handle = await page.evaluate_handle(f"""(id) => {{
+                const el = document.getElementById(id);
+                if (!el) return null;
+                const h3 = el.closest('h3');
+                return h3 ? h3.nextElementSibling : el.nextElementSibling;
+            }}""", task_id)
+            content_el = content_el_handle.as_element()
+
+        if content_el:
+            content_html = await content_el.inner_html()
+            # New Filename format: task-1-title_of_task.html
+            safe_task_name = sanitize_filename(task_name)
+            filename = f"task-{task_no}-{safe_task_name}.html"
+            
+            with open(os.path.join(room_dir, filename), "wb") as f:
+                f.write(content_html.encode("utf-8"))
+            
+            tasks_data.append({
+                "task_no": task_no,
+                "title": task_name,
+                "file": filename
+            })
+            print(f"    [*] Saved {filename}")
+        else:
+            print(f"    [!] Content not found for task {task_no}")
+            
+    with open(os.path.join(room_dir, "data.json"), "w", encoding="utf-8") as f:
+        json.dump({"room": title, "tasks": tasks_data}, f, indent=4)
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="TryHackMe Scraper v2")
+    parser.add_argument("url", help="URL of the room or module")
+    parser.add_argument("--cookie", help="Value of connect.sid session cookie")
+    parser.add_argument("--out", default="scraped_content", help="Output directory")
+    args = parser.parse_args()
+    asyncio.run(scrape_thm(args.url, args.cookie, args.out))
