@@ -57,9 +57,29 @@ async def scrape_thm(url, session_cookie=None, output_dir="scraped_content"):
         print(f"[*] Navigating to {url}...")
         await page.goto(url, wait_until="domcontentloaded", timeout=60000)
         
-        # Give it a long initial wait for stability
-        print("[*] Initial wait for page stability...")
-        await asyncio.sleep(8)
+        # Wait for the loader to disappear or for content to appear
+        print("[*] Waiting for page content to load...")
+        try:
+            # Either app-loader hides, or h1/headers appear
+            await page.wait_for_selector("#app-loader", state="hidden", timeout=15000)
+        except:
+            pass
+
+        try:
+            await page.wait_for_selector("h1, .room-title, [id^='header-']", timeout=15000)
+        except Exception as e:
+            print(f"[!] Warning: Main content did not appear within 15s: {e}")
+
+        # Check for login redirect
+        current_url = page.url
+        if "/login" in current_url:
+            print(f"[!] Redirected to login page ({current_url}). Your session cookie might be invalid.")
+            await browser.close()
+            return
+
+        # Give it a short wait for content to settle
+        print("[*] Waiting for content to settle...")
+        await asyncio.sleep(5)
         
         if "/module/" in url:
             await scrape_module(page, output_dir, session_cookie)
@@ -72,13 +92,15 @@ async def scrape_thm(url, session_cookie=None, output_dir="scraped_content"):
 
 async def scrape_module(page, output_dir, session_cookie):
     try:
-        # Try multiple selectors for module title
+        # Wait for title to appear
+        await page.wait_for_selector("h1", timeout=15000)
         title_el = await page.query_selector("h1")
         if title_el:
             title = await title_el.inner_text()
         else:
             title = "Unknown Module"
-    except:
+    except Exception as e:
+        print(f"[!] Failed to find module title: {e}")
         title = "Unknown Module"
     
     print(f"[*] Module Title: {title}")
@@ -96,7 +118,14 @@ async def scrape_module(page, output_dir, session_cookie):
     with open(os.path.join(module_dir, "module_page.html"), "wb") as f:
         f.write(html_content.encode("utf-8"))
     
+    # Scroll to bottom to ensure all rooms are loaded
+    await scroll_to_bottom(page)
+    
+    print("[*] Searching for room links...")
     room_links = await page.eval_on_selector_all("a[href*='/room/']", "elements => elements.map(e => e.href)")
+    
+    # Filter out links that aren't actual room pages (e.g. recommend/last-room)
+    room_links = [link for link in room_links if "/room/" in link and not link.endswith("/room/")]
     room_links = sorted(list(set(room_links)))
     
     print(f"[*] Found {len(room_links)} rooms. Scraping them...")
@@ -110,17 +139,30 @@ async def scrape_module(page, output_dir, session_cookie):
         await scrape_room(page, module_dir)
 
 async def scrape_room(page, output_dir):
+    # Wait for either the title or the tasks to appear
+    print("[*] Waiting for room content to load...")
     try:
-        # Improved title detection
-        await page.wait_for_selector("h1", timeout=15000)
-        title = await page.inner_text("h1")
+        await page.wait_for_selector("h1, [id^='header-'], button:has-text('Join Room')", timeout=20000)
     except:
-        # Fallback to meta title or URL
-        try:
+        print("    [!] Warning: Page content didn't appear in time.")
+
+    try:
+        # Try multiple selectors for room title
+        title_el = await page.query_selector("h1")
+        if title_el:
+            title = await title_el.inner_text()
+        else:
+            # Fallback to meta title, but be smarter about "TryHackMe" prefix
             title = await page.title()
-            title = title.split("|")[0].strip()
-        except:
-            title = page.url.split("/")[-1]
+            if "|" in title:
+                parts = title.split("|")
+                # Usually it's "Room Name | TryHackMe" or "TryHackMe | Room Name"
+                if "tryhackme" in parts[0].lower() and len(parts) > 1:
+                    title = parts[1].strip()
+                else:
+                    title = parts[0].strip()
+    except:
+        title = page.url.split("/")[-1]
     
     print(f"[*] Room Title: {title}")
     room_dir = os.path.join(output_dir, sanitize_filename(title))
@@ -128,18 +170,36 @@ async def scrape_room(page, output_dir):
 
     await scroll_to_bottom(page)
     
-    join_button = await page.query_selector("button:has-text('Join Room')")
-    if join_button:
-        print("[*] Clicking 'Join Room'...")
-        await join_button.click()
-        await human_delay(3, 5)
-        await scroll_to_bottom(page)
+    # Try multiple selectors for Join Room button
+    join_selectors = [
+        "button:has-text('Join Room')",
+        "button:has-text('JOIN ROOM')",
+        "button.btn-primary:has-text('Join')"
+    ]
+    
+    for selector in join_selectors:
+        try:
+            join_button = await page.query_selector(selector)
+            if join_button and await join_button.is_visible():
+                print(f"[*] Clicking '{selector}' button...")
+                await join_button.click()
+                await human_delay(3, 5)
+                await scroll_to_bottom(page)
+                break
+        except:
+            continue
 
     print("[*] Waiting for tasks to load...")
     try:
+        # Give it a bit more time and scroll again if needed
         await page.wait_for_selector("[id^='header-']", timeout=15000)
     except:
-        print("    [!] Warning: Task headers not found.")
+        print("    [*] Scrolling again to trigger lazy loading...")
+        await scroll_to_bottom(page)
+        try:
+            await page.wait_for_selector("[id^='header-']", timeout=10000)
+        except:
+            print("    [!] Warning: Task headers not found.")
 
     all_headers = await page.query_selector_all("[id^='header-']")
     print(f"[*] Found {len(all_headers)} tasks.")
@@ -192,12 +252,34 @@ async def scrape_room(page, output_dir):
             with open(os.path.join(room_dir, filename), "wb") as f:
                 f.write(content_html.encode("utf-8"))
             
+            # Extract questions and answers
+            questions = []
+            question_els = await content_el.query_selector_all("div[id^='room-task-']")
+            for q_el in question_els:
+                q_text = ""
+                q_text_el = await q_el.query_selector("div[id^='question-text-']")
+                if q_text_el:
+                    q_text = await q_text_el.inner_text()
+                    q_text = q_text.strip()
+                
+                answer = ""
+                answer_el = await q_el.query_selector("input[data-testid='answer-field']")
+                if answer_el:
+                    answer = await answer_el.get_attribute("value")
+                
+                if q_text:
+                    questions.append({
+                        "question": q_text,
+                        "answer": answer
+                    })
+
             tasks_data.append({
                 "task_no": task_no,
                 "title": task_name,
-                "file": filename
+                "file": filename,
+                "questions": questions
             })
-            print(f"    [*] Saved {filename}")
+            print(f"    [*] Saved {filename} (Found {len(questions)} questions)")
         else:
             print(f"    [!] Content not found for task {task_no}")
             

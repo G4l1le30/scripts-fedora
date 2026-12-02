@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""
+markpdf - CLI launcher for markpdf in ~/scripts.
+"""
+import sys
+from markpdf.cli import main
+
+if __name__ == "__main__":
+    main()

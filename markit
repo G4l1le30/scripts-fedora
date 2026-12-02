@@ -1,0 +1,18 @@
+import os
+
+from markitdown import MarkItDown
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://openrouter.ai/api/v1",
+    api_key=os.environ["OPENROUTER_API_KEY"],
+)
+
+md = MarkItDown(
+    enable_plugins=True,
+    llm_client=client,
+    llm_model="google/gemma-4-31b-it:free",
+)
+
+result = md.convert("Proposal_Skripsi_Joshua Washington Hutasoit.pdf")
+print(result.markdown)

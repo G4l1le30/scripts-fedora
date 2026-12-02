@@ -44,63 +44,210 @@ def search_books(query, extension=None):
         return None
 
 
+import urllib3
+from bs4 import BeautifulSoup
+
+# Suppress SSL warnings for mirrors with self-signed certificates
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/120.0.0.0 Safari/537.36"
+)
+
+
+def is_html_or_invalid(content_type, first_chunk):
+    """Checks if the downloaded payload is an HTML webpage or error instead of an ebook."""
+    if not first_chunk:
+        return True, "respons kosong"
+    if content_type and "text/html" in content_type.lower():
+        return True, f"tipe konten HTML ({content_type})"
+    first_chunk_lower = first_chunk.strip().lower()
+    if (
+        first_chunk_lower.startswith(b"<!doctype")
+        or first_chunk_lower.startswith(b"<html")
+        or first_chunk_lower.startswith(b"<?xml")
+        or first_chunk_lower.startswith(b"<head")
+    ):
+        return True, "isi file terdeteksi sebagai halaman HTML web"
+    return False, ""
+
+
+def download_stream_to_file(url, output_filename, headers=None, session=None, timeout=30):
+    """Streams binary content to a file while verifying it is not an HTML page."""
+    s = session or requests.Session()
+    req_headers = {"User-Agent": USER_AGENT}
+    if headers:
+        req_headers.update(headers)
+
+    try:
+        with s.get(url, headers=req_headers, stream=True, timeout=timeout, verify=False) as r:
+            r.raise_for_status()
+            content_type = r.headers.get("Content-Type", "")
+            chunk_iter = r.iter_content(chunk_size=16384)
+            try:
+                first_chunk = next(chunk_iter)
+            except StopIteration:
+                return False, "Respons kosong dari server."
+
+            invalid, reason = is_html_or_invalid(content_type, first_chunk)
+            if invalid:
+                return False, f"Bukan file buku ({reason})."
+
+            total_size = int(r.headers.get("Content-Length", 0))
+            downloaded = len(first_chunk)
+
+            with open(output_filename, "wb") as f:
+                f.write(first_chunk)
+                for chunk in chunk_iter:
+                    if chunk:
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        if total_size > 0:
+                            percent = (downloaded / total_size) * 100
+                            mb_done = downloaded / (1024 * 1024)
+                            mb_total = total_size / (1024 * 1024)
+                            sys.stdout.write(
+                                f"\rMengunduh: {percent:.1f}% ({mb_done:.2f}/{mb_total:.2f} MB)"
+                            )
+                        else:
+                            mb_done = downloaded / (1024 * 1024)
+                            sys.stdout.write(f"\rMengunduh: {mb_done:.2f} MB")
+                        sys.stdout.flush()
+
+            print()  # Baris baru setelah progres
+
+            if total_size != 0 and downloaded < total_size:
+                if os.path.exists(output_filename):
+                    os.remove(output_filename)
+                return False, f"Unduhan tidak lengkap ({downloaded}/{total_size} bytes)."
+
+            return True, f"Berhasil mengunduh ({downloaded / (1024 * 1024):.2f} MB)."
+
+    except Exception as e:
+        if os.path.exists(output_filename):
+            os.remove(output_filename)
+        return False, str(e)
+
+
+def try_libgen_ads_mirror(mirror, md5, output_filename):
+    """Scrapes dynamic download link from a Libgen ads page."""
+    session = requests.Session()
+    session.headers.update({"User-Agent": USER_AGENT})
+    session.verify = False
+
+    ads_url = f"{mirror}/ads.php?md5={md5}"
+    try:
+        r = session.get(ads_url, timeout=8)
+        if r.status_code == 200:
+            soup = BeautifulSoup(r.text, "html.parser")
+            get_a = soup.find("a", string="GET") or soup.find(
+                "a", href=lambda h: h and "get.php" in h
+            )
+            if get_a and get_a.get("href"):
+                href = get_a["href"]
+                dl_url = f"{mirror}/{href}" if not href.startswith("http") else href
+                headers = {"Referer": ads_url}
+                return download_stream_to_file(
+                    dl_url, output_filename, headers=headers, session=session, timeout=40
+                )
+    except Exception as e:
+        return False, str(e)
+    return False, "Link GET tidak ditemukan di halaman mirror."
+
+
+def try_library_lol_mirror(md5, output_filename):
+    """Scrapes direct download link from library.lol."""
+    session = requests.Session()
+    session.headers.update({"User-Agent": USER_AGENT})
+    session.verify = False
+
+    urls = [
+        f"https://library.lol/main/{md5}",
+        f"https://library.lol/fiction/{md5}",
+        f"http://library.lol/main/{md5}",
+        f"http://library.lol/fiction/{md5}",
+    ]
+
+    for page_url in urls:
+        try:
+            r = session.get(page_url, timeout=8)
+            if r.status_code == 200:
+                soup = BeautifulSoup(r.text, "html.parser")
+                get_a = soup.find("a", string="GET") or soup.find(
+                    "a", href=lambda h: h and ("download" in h or "ipfs" in h or "get.php" in h)
+                )
+                if get_a and get_a.get("href"):
+                    dl_url = get_a["href"]
+                    return download_stream_to_file(
+                        dl_url, output_filename, session=session, timeout=40
+                    )
+        except Exception:
+            continue
+    return False, "Tidak dapat menemukan link unduhan di library.lol"
+
+
 def download_book(md5, output_filename):
-    """Gets download links and attempts to download the book from each available link."""
-    print(f"Mendapatkan link unduhan untuk md5: {md5}")
+    """Gets download links and attempts to download the ebook from available mirrors."""
+    print(f"\nMendapatkan link unduhan untuk md5: {md5}")
+
+    # 1. Coba mirror Libgen (sangat cepat dan langsung mengembalikan file ebook)
+    libgen_mirrors = [
+        "https://libgen.li",
+        "https://libgen.vg",
+        "https://libgen.gs",
+        "https://libgen.rocks",
+        "https://libgen.lc",
+    ]
+
+    for mirror in libgen_mirrors:
+        print(f"Mencoba mirror Libgen: {mirror}...")
+        ok, msg = try_libgen_ads_mirror(mirror, md5, output_filename)
+        if ok:
+            print(f"✓ Berhasil mengunduh: '{output_filename}' ({msg})")
+            return
+        else:
+            print(f"  Gagal: {msg}")
+
+    # 2. Coba mirror Library.lol
+    print("Mencoba mirror Library.lol...")
+    ok, msg = try_library_lol_mirror(md5, output_filename)
+    if ok:
+        print(f"✓ Berhasil mengunduh: '{output_filename}' ({msg})")
+        return
+    else:
+        print(f"  Gagal: {msg}")
+
+    # 3. Coba link dari RapidAPI download endpoint
     headers = {"x-rapidapi-key": API_KEY, "x-rapidapi-host": API_HOST}
     params = {"md5": md5}
     try:
-        response = requests.get(DOWNLOAD_URL, headers=headers, params=params)
-        print(f"response status: {response.status_code}")
-        print(response.text)
+        response = requests.get(DOWNLOAD_URL, headers=headers, params=params, timeout=15)
         response.raise_for_status()
-        download_links = response.json()
+        download_links_raw = response.json()
 
-        if not download_links or not isinstance(download_links, list):
-            print(
-                "Tidak ada link unduhan yang ditemukan atau format respons tidak terduga."
-            )
-            return
+        download_links = []
+        if isinstance(download_links_raw, dict):
+            for links in download_links_raw.values():
+                if isinstance(links, list):
+                    download_links.extend(links)
+        elif isinstance(download_links_raw, list):
+            download_links = download_links_raw
 
-        download_successful = False
         for i, link in enumerate(download_links):
-            print(f"\nMencoba mengunduh dari link #{i + 1}: {link}...")
-            try:
-                with requests.get(link, stream=True, timeout=30) as r:
-                    r.raise_for_status()
-                    total_size = int(r.headers.get("content-length", 0))
+            print(f"Mencoba link unduhan API #{i + 1}: {link[:70]}...")
+            ok, msg = download_stream_to_file(link, output_filename, timeout=20)
+            if ok:
+                print(f"✓ Berhasil mengunduh: '{output_filename}' ({msg})")
+                return
+            else:
+                print(f"  Gagal: {msg}")
 
-                    with open(output_filename, "wb") as f:
-                        for chunk in r.iter_content(chunk_size=8192):
-                            f.write(chunk)
+    except Exception as e:
+        print(f"Error saat mengambil link dari API: {e}")
 
-                    # Verify if the downloaded file size matches the expected size
-                    if (
-                        total_size != 0
-                        and os.path.getsize(output_filename) < total_size
-                    ):
-                        raise requests.exceptions.RequestException(
-                            "Unduhan tidak lengkap."
-                        )
-
-                print(f"Berhasil mengunduh '{output_filename}'")
-                download_successful = True
-                break  # Exit loop on successful download
-
-            except requests.exceptions.RequestException as e:
-                print(f"Gagal mengunduh dari link #{i + 1}. Error: {e}")
-                # Clean up incomplete file if it exists
-                if os.path.exists(output_filename):
-                    os.remove(output_filename)
-                continue  # Try the next link
-
-        if not download_successful:
-            print("\nSemua link unduhan gagal. Tidak dapat mengunduh buku.")
-
-    except requests.exceptions.RequestException as e:
-        print(f"Error saat mengambil daftar link unduhan: {e}")
-    except (json.JSONDecodeError, IndexError, TypeError) as e:
-        print(f"Error saat memproses respons unduhan: {e}")
+    print("\n[!] Semua link unduhan gagal. Tidak dapat mengunduh buku.")
 
 
 def main():

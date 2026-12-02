@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+# Import the correct packages
+try:
+    import whisper
+    from moviepy.editor import VideoFileClip
+except ImportError as e:
+    print(f"Missing dependency: {e}")
+    print("Install with: pip install openai-whisper moviepy")
+    sys.exit(1)
+
+
+def mp4_to_text(video_path, output_txt_path="transcription.txt", model_size="base"):
+    """
+    Extracts audio from an MP4 file and transcribes it to a text file using OpenAI Whisper.
+    """
+    temp_audio_path = "temp_extracted_audio.wav"
+
+    try:
+        # Step 1: Extract Audio from Video
+        print("Extracting audio from video...")
+        video = VideoFileClip(video_path)
+        video.audio.write_audiofile(temp_audio_path, logger=None)
+        video.close()
+
+        # Step 2: Load Whisper Model and Transcribe
+        print(f"Loading Whisper '{model_size}' model...")
+        model = whisper.load_model(model_size)
+
+        print("Transcribing audio to text (this may take a moment)...")
+        result = model.transcribe(temp_audio_path)
+
+        # Step 3: Save Text to File
+        with open(output_txt_path, "w", encoding="utf-8") as f:
+            f.write(result["text"].strip())
+
+        print(f"🎉 Success! Transcription saved to: {output_txt_path}")
+        return result["text"]
+
+    except Exception as e:
+        print(f"An error occurred: {e}")
+        import traceback
+
+        traceback.print_exc()
+
+    finally:
+        # Cleanup temporary audio file
+        if os.path.exists(temp_audio_path):
+            os.remove(temp_audio_path)
+
+
+# --- Command line interface ---
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("Usage: mp42txt <video_file> [output_file]")
+        print("Or run interactively:")
+        video_path = input("Enter video path: ")
+        output_txt_path = (
+            input("Enter output path (or press Enter for transcription.txt): ")
+            or "transcription.txt"
+        )
+    else:
+        video_path = sys.argv[1]
+        output_txt_path = sys.argv[2] if len(sys.argv) > 2 else video_path + ".txt"
+
+    mp4_to_text(video_path, output_txt_path)

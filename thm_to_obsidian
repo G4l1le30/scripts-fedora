@@ -107,7 +107,18 @@ def convert_to_md(scraped_dir, output_dir="obsidian_notes"):
                         markdown_content = re.sub(r'\n{3,}', '\n\n', markdown_content)
 
                         f_md.write(markdown_content)
-                        f_md.write("\n\n---\n\n")
+
+                        # Add questions and answers if available
+                        if "questions" in task and task["questions"]:
+                            f_md.write("\n### Questions\n\n")
+                            for q in task["questions"]:
+                                f_md.write(f"**Question:** {q['question']}\n")
+                                if q["answer"]:
+                                    f_md.write(f"**Answer:** `{q['answer']}`\n\n")
+                                else:
+                                    f_md.write("**Answer:** *No answer provided*\n\n")
+
+                        f_md.write("\n---\n\n")
                 else:
                     f_md.write(f"> [!WARNING] Task file {task_file} missing.\n\n")
 

@@ -1,0 +1,4 @@
+#!/bin/zsh
+cd /Users/mac/scripts
+./perplexity_chat.py --headless --timeout 150 "Security research, answer with citations. WordPress core 6.7.1: WPScan lists 'WP < 7.1.1 - Unauthenticated Stored XSS via Comments' (fixed 6.7.8) and 'WP < 7.1.3 - Unauthenticated Stored XSS via Comment Moderation' (fixed 6.7.10). For each: (a) the exact vulnerable code path (function and file in wp-includes), (b) what an anonymous attacker actually sends (comment field, which characters bypass kses), (c) whether it is exploitable on a default install with comments open and moderation off, (d) the WordPress trac ticket or commit that fixed it. If you cannot confirm a code path, say so explicitly instead of guessing. Max 200 words, cite URLs." > /Users/mac/scripts/pplx_out2.txt 2>&1
+echo "DONE exit=$?" >> /Users/mac/scripts/pplx_out2.txt

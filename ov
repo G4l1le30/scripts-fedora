@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+import os
+import subprocess
+import sys
+
+
+def main():
+    # Cek apakah argumen path file sudah diberikan (indeks 0 adalah nama skrip, indeks 1 adalah argumen pertama)
+    if len(sys.argv) < 2:
+        print("Error: Path file belum dimasukkan.")
+        print(f"Cara penggunaan: python3 {sys.argv[0]} <nama_path>")
+        sys.exit(1)
+
+    # Ambil path file dari argumen pertama
+    file_path = sys.argv[1]
+
+    # Validasi apakah file tersebut benar-benar ada
+    if not os.path.exists(file_path):
+        print(f"Error: File '{file_path}' tidak ditemukan.")
+        sys.exit(1)
+
+    print("\n--- Memulai Proses ---")
+
+    # 1. Jalankan command: nsea <path file>
+    try:
+        print(f"1. Menjalankan: nsea {file_path}")
+        result_nsea = subprocess.run(
+            ["nsea", file_path], capture_output=True, text=True, check=True
+        )
+        print("Output nsea:\n", result_nsea.stdout)
+    except subprocess.CalledProcessError as e:
+        print(f"Error saat menjalankan nsea: {e.stderr}")
+    except FileNotFoundError:
+        print("Error: Command 'nsea' tidak ditemukan. Pastikan sudah masuk PATH.")
+
+    # 2. Jalankan command: openssl rand -hex 32
+    try:
+        print("2. Menjalankan: openssl rand -hex 32")
+        result_openssl = subprocess.run(
+            ["openssl", "rand", "-hex", "32"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        print("X-SafeExamBrowser-RequestHash:", result_openssl.stdout.strip())
+    except subprocess.CalledProcessError as e:
+        print(f"Error saat menjalankan openssl: {e.stderr}")
+    except FileNotFoundError:
+        print("Error: Command 'openssl' tidak ditemukan.")
+
+    # 3. Print User-Agent
+    print("\n3. Format User-Agent:")
+    print("User-Agent: SEB/3.6.0 (Macintosh; Intel Mac OS X 10_15_7)")
+
+
+if __name__ == "__main__":
+    main()

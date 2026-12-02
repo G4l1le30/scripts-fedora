@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""
+export_docx_comments.py
+Ekspor semua komentar dari file .docx, berurutan sesuai posisi di dokumen,
+lengkap dengan nomor halaman dan teks yang dikomentari.
+
+Cara pakai:
+    python export_docx_comments.py dokumen.docx
+    python export_docx_comments.py dokumen.docx -o hasil.xlsx
+    python export_docx_comments.py dokumen.docx -m
+        -> menulis dokumen.md di folder yang sama (nama = nama docx)
+    python export_docx_comments.py dokumen.docx -o hasil.md --no-replies
+    python export_docx_comments.py dokumen.docx --method libreoffice
+
+Format output ditentukan dari ekstensi -o: .csv (default), .xlsx, .md, .txt
+
+Metode penentuan nomor halaman (docx tidak menyimpan nomor halaman, jadi
+harus di-render dulu):
+    word         : pakai Microsoft Word via COM (Windows). Paling akurat.
+                   Butuh: pip install pywin32
+    xml          : baca penanda halaman yang disimpan Word di dalam file
+                   (lastRenderedPageBreak). Tanpa aplikasi tambahan, jalan di
+                   Mac/Linux. Akurat selama file terakhir disimpan dari Word.
+    libreoffice  : konversi ke PDF dengan LibreOffice, lalu cari teksnya di PDF.
+                   Butuh: LibreOffice (soffice) dan pip install pymupdf
+    none         : tanpa nomor halaman
+    auto         : coba word -> libreoffice -> none (default)
+"""
+import argparse
+import csv
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
+
+
+def q(tag, ns=W):
+    return f"{{{ns}}}{tag}"
+
+
+# --------------------------------------------------------------------------
+# Parsing XML (dasar: komentar, teks yang dikomentari, urutan)
+# --------------------------------------------------------------------------
+def para_text(p):
+    out = []
+    for el in p.iter():
+        if el.tag == q("t"):
+            out.append(el.text or "")
+        elif el.tag == q("tab"):
+            out.append("\t")
+        elif el.tag in (q("br"), q("cr")):
+            out.append(" ")
+    return "".join(out)
+
+
+def parse_comments(z):
+    """Return dict id -> info, dan map paraId -> id (untuk deteksi balasan)."""
+    comments = {}
+    para_to_id = {}
+    if "word/comments.xml" not in z.namelist():
+        return comments
+    root = ET.fromstring(z.read("word/comments.xml"))
+    for c in root.findall(q("comment")):
+        cid = c.get(q("id"))
+        paras = c.findall(".//" + q("p"))
+        text = "\n".join(para_text(p) for p in paras).strip()
+        last_para_id = paras[-1].get(q("paraId", W14)) if paras else None
+        comments[cid] = {
+            "id": cid,
+            "author": c.get(q("author")) or "",
+            "date": (c.get(q("date")) or "")[:19].replace("T", " "),
+            "comment": text,
+            "parent": None,
+            "done": False,
+        }
+        if last_para_id:
+            para_to_id[last_para_id] = cid
+
+    # Balasan komentar (threaded) ada di commentsExtended.xml
+    if "word/commentsExtended.xml" in z.namelist():
+        ext = ET.fromstring(z.read("word/commentsExtended.xml"))
+        for ex in ext.findall(q("commentEx", W15)):
+            pid = ex.get(q("paraId", W15))
+            parent = ex.get(q("paraIdParent", W15))
+            cid = para_to_id.get(pid)
+            if not cid:
+                continue
+            if parent and parent in para_to_id:
+                comments[cid]["parent"] = para_to_id[parent]
+            comments[cid]["done"] = ex.get(q("done", W15)) == "1"
+    return comments
+
+
+def parse_scopes(z):
+    """Return (urutan id sesuai dokumen, dict id -> teks yang dikomentari)."""
+    root = ET.fromstring(z.read("word/document.xml"))
+    active, order, scopes, starts = set(), [], {}, {}
+    state = {"page": 1, "hints": 0}
+
+    def walk(el, parent):
+        tag = el.tag
+        if tag == q("lastRenderedPageBreak"):
+            # penanda yang ditulis Word saat menyimpan: di sinilah halaman baru dimulai
+            state["page"] += 1
+            state["hints"] += 1
+        elif tag == q("commentRangeStart"):
+            cid = el.get(q("id"))
+            active.add(cid)
+            if cid not in scopes:
+                scopes[cid] = []
+                order.append(cid)
+                starts[cid] = state["page"]
+        elif tag == q("commentRangeEnd"):
+            active.discard(el.get(q("id")))
+        elif tag == q("t"):
+            for cid in active:
+                scopes[cid].append(el.text or "")
+        elif tag == q("tab") and parent is not None and parent.tag == q("r"):
+            for cid in active:
+                scopes[cid].append(" ")
+        for ch in el:
+            walk(ch, el)
+        if tag == q("p"):
+            for cid in active:
+                scopes[cid].append(" ")
+
+    walk(root, None)
+    texts = {k: re.sub(r"\s+", " ", "".join(v)).strip() for k, v in scopes.items()}
+    return order, texts, starts, state["hints"]
+
+
+def collect_from_xml(path, use_hints=False):
+    with zipfile.ZipFile(path) as z:
+        comments = parse_comments(z)
+        order, scopes, starts, n_hints = parse_scopes(z)
+    if use_hints and n_hints == 0:
+        raise RuntimeError(
+            "file tidak berisi penanda halaman (belum pernah disimpan dari Word?)"
+        )
+    # komentar tanpa range (jarang) ditaruh di akhir
+    order += [cid for cid in comments if cid not in order]
+    records = []
+    for cid in order:
+        if cid not in comments:
+            continue
+        c = comments[cid]
+        records.append({
+            "id": cid,
+            "page": starts.get(cid, "?") if use_hints else "?",
+            "author": c["author"],
+            "date": c["date"],
+            "scope": scopes.get(cid, ""),
+            "comment": c["comment"],
+            "reply": bool(c["parent"]),
+            "done": c["done"],
+        })
+    return records
+
+
+# --------------------------------------------------------------------------
+# Metode 1: Microsoft Word (Windows)
+# --------------------------------------------------------------------------
+def collect_via_word(path):
+    import pythoncom  # noqa: F401
+    import win32com.client
+
+    word = win32com.client.Dispatch("Word.Application")
+    word.Visible = False
+    doc = word.Documents.Open(str(Path(path).resolve()), ReadOnly=True)
+    records = []
+    try:
+        doc.Repaginate()
+        for i, c in enumerate(doc.Comments, 1):
+            start = c.Scope.Duplicate
+            start.Collapse(1)  # wdCollapseStart
+            page = start.Information(3)  # wdActiveEndPageNumber
+            try:
+                is_reply = c.Ancestor is not None
+            except Exception:
+                is_reply = False
+            records.append({
+                "id": str(i),
+                "page": page,
+                "author": c.Author or "",
+                "date": c.Date.strftime("%Y-%m-%d %H:%M:%S") if c.Date else "",
+                "scope": re.sub(r"\s+", " ", c.Scope.Text or "").strip(),
+                "comment": (c.Range.Text or "").strip(),
+                "reply": is_reply,
+                "done": bool(getattr(c, "Done", False)),
+            })
+    finally:
+        doc.Close(False)
+        word.Quit()
+    return records
+
+
+# --------------------------------------------------------------------------
+# Metode 2: LibreOffice -> PDF -> cari teks
+# --------------------------------------------------------------------------
+def find_soffice():
+    for name in ("soffice", "libreoffice"):
+        p = shutil.which(name)
+        if p:
+            return p
+    for p in (
+        r"C:\Program Files\LibreOffice\program\soffice.exe",
+        r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+        "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+    ):
+        if Path(p).exists():
+            return p
+    return None
+
+
+def compact(s):
+    return re.sub(r"\s+", "", s.replace("\u00ad", "")).lower()
+
+
+def assign_pages_via_libreoffice(path, records):
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        import fitz  # pymupdf versi lama
+
+    soffice = find_soffice()
+    if not soffice:
+        raise RuntimeError("LibreOffice (soffice) tidak ditemukan")
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(
+            [soffice, "--headless", "--convert-to", "pdf", "--outdir", tmp, str(path)],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        pdf = Path(tmp) / (Path(path).stem + ".pdf")
+        with fitz.open(pdf) as d:
+            pages = [compact(p.get_text()) for p in d]
+
+    cur_page, cur_off = 0, 0
+    for r in records:
+        key = compact(r["scope"])[:50]
+        if not key:
+            continue
+        found = None
+        for p in range(cur_page, len(pages)):
+            idx = pages[p].find(key, cur_off if p == cur_page else 0)
+            if idx >= 0:
+                found = (p, idx)
+                break
+        if not found:  # fallback: cari dari awal tanpa menggeser kursor
+            for p in range(len(pages)):
+                idx = pages[p].find(key)
+                if idx >= 0:
+                    r["page"] = p + 1
+                    break
+            continue
+        r["page"] = found[0] + 1
+        cur_page, cur_off = found  # balasan/komentar tumpang tindih tetap cocok
+
+
+# --------------------------------------------------------------------------
+# Output
+# --------------------------------------------------------------------------
+HEADERS = ["No", "Halaman", "Teks yang dikomentari", "Komentar", "Penulis", "Tanggal", "Balasan", "Selesai"]
+
+
+def rows_of(records):
+    for n, r in enumerate(records, 1):
+        yield [
+            n, r["page"], r["scope"], r["comment"], r["author"], r["date"],
+            "ya" if r["reply"] else "", "ya" if r["done"] else "",
+        ]
+
+
+def write_csv(records, out):
+    with open(out, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(HEADERS)
+        w.writerows(rows_of(records))
+
+
+def write_xlsx(records, out):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Komentar"
+    ws.append(HEADERS)
+    for row in rows_of(records):
+        ws.append(row)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for col, width in zip("ABCDEFGH", (5, 9, 50, 60, 18, 20, 9, 9)):
+        ws.column_dimensions[col].width = width
+    for row in ws.iter_rows(min_row=2):
+        for c in row:
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+    ws.freeze_panes = "A2"
+    wb.save(out)
+
+
+def write_md(records, out):
+    esc = lambda s: str(s).replace("|", "\\|").replace("\n", " ")
+    lines = ["| " + " | ".join(HEADERS) + " |", "|" + "---|" * len(HEADERS)]
+    for row in rows_of(records):
+        lines.append("| " + " | ".join(esc(x) for x in row) + " |")
+    Path(out).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_txt(records, out):
+    parts = []
+    for n, r in enumerate(records, 1):
+        tag = " (balasan)" if r["reply"] else ""
+        parts.append(
+            f"[{n}] Halaman {r['page']}{tag} - {r['author']} {r['date']}\n"
+            f"  Teks     : {r['scope']}\n"
+            f"  Komentar : {r['comment']}\n"
+        )
+    Path(out).write_text("\n".join(parts), encoding="utf-8")
+
+
+WRITERS = {".csv": write_csv, ".xlsx": write_xlsx, ".md": write_md, ".txt": write_txt}
+
+
+# --------------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser(description="Ekspor komentar .docx + nomor halaman + teks yang dikomentari")
+    ap.add_argument("docx")
+    ap.add_argument("-o", "--output", help="file output (.csv/.xlsx/.md/.txt). Default: <nama>_comments.csv")
+    ap.add_argument("-m", "--markdown", action="store_true",
+                    help="simpan sebagai .md dengan nama sama seperti docx (di folder yang sama)")
+    ap.add_argument("--method", choices=["auto", "word", "xml", "libreoffice", "none"], default="auto")
+    ap.add_argument("--no-replies", action="store_true", help="lewati balasan komentar")
+    ap.add_argument("--page-offset", type=int, default=0,
+                    help="ditambahkan ke nomor halaman (mis. -8 kalau halaman isi dimulai dari 1 setelah 8 halaman romawi)")
+    args = ap.parse_args()
+
+    src = Path(args.docx)
+    if not src.exists() or src.suffix.lower() != ".docx":
+        sys.exit("File harus berupa .docx yang ada.")
+
+    if args.output:
+        out = Path(args.output)
+    elif args.markdown:
+        out = src.with_suffix(".md")
+    else:
+        out = src.with_name(src.stem + "_comments.csv")
+    if out.suffix.lower() not in WRITERS:
+        sys.exit("Ekstensi output harus .csv, .xlsx, .md, atau .txt")
+
+    records, used = None, None
+    methods = ["word", "xml", "libreoffice", "none"] if args.method == "auto" else [args.method]
+    for m in methods:
+        try:
+            if m == "word":
+                if sys.platform != "win32":
+                    raise RuntimeError("Word COM hanya di Windows")
+                records = collect_via_word(src)
+            elif m == "xml":
+                records = collect_from_xml(src, use_hints=True)
+            elif m == "libreoffice":
+                records = collect_from_xml(src)
+                assign_pages_via_libreoffice(src, records)
+            else:
+                records = collect_from_xml(src)
+            used = m
+            break
+        except Exception as e:
+            print(f"[info] metode '{m}' gagal: {e}", file=sys.stderr)
+    if records is None:
+        sys.exit("Gagal membaca komentar.")
+
+    if args.page_offset:
+        for r in records:
+            if isinstance(r["page"], int):
+                r["page"] += args.page_offset
+
+    if args.no_replies:
+        records = [r for r in records if not r["reply"]]
+
+    WRITERS[out.suffix.lower()](records, out)
+
+    print(f"{len(records)} komentar diekspor ke {out} (metode halaman: {used})")
+    for n, r in enumerate(records, 1):
+        snippet = (r["scope"][:60] + "...") if len(r["scope"]) > 60 else r["scope"]
+        print(f"{n:>3}. hal {r['page']:<3} | {snippet} | {r['comment'][:60]}")
+    if used == "none":
+        print("[info] Nomor halaman tidak tersedia. Pasang pywin32 (Windows+Word) atau LibreOffice+pymupdf.")
+
+
+if __name__ == "__main__":
+    main()

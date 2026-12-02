@@ -7,3 +7,40 @@ successful_presences.log
 halaman*
 brone_manager/
 .gemini
+
+# --- jangan di-commit: rahasia / data pribadi ---
+test.py
+sslkeys.log
+*.pcap
+firebase_export.json
+pplx_page.html
+pplx_*.json
+phishing/
+
+# --- output, log, cache ---
+*.log
+*_out.txt
+*_out[0-9].txt
+*_log.txt
+pplx_final_*.txt
+pplx_msg_*.txt
+__pycache__/
+*.pyc
+.DS_Store
+screenshots/
+venv/
+
+# --- media & binary besar (GitHub menolak > 100 MB) ---
+*.mp4
+*.wav
+*.mp3
+yt-dlp_macos
+
+# --- dokumen/hasil pribadi ---
+subbab_*.txt
+msg*.txt
+SESI*.txt
+hello_world.py.pdf
+hello_world.py.png
+top.jpeg
+tcc_test.txt
