@@ -199,7 +199,8 @@ def send(page, site, message, timeout=90):
     if el.evaluate("e => e.tagName === 'TEXTAREA'"):
         el.fill(message)
     else:
-        page.keyboard.type(message)
+        # insert_text: newline tidak memicu Enter, jadi pesan multi-baris tidak terkirim setengah
+        page.keyboard.insert_text(message)
     time.sleep(0.4)
     page.keyboard.press("Enter")
     deadline = time.time() + timeout
@@ -231,8 +232,11 @@ def main():
     ap.add_argument("--url", help="lanjutkan sesi dari URL percakapan (situs dideteksi otomatis)")
     ap.add_argument("--sessions", action="store_true", help="tampilkan sesi tersimpan")
     ap.add_argument("--read", action="store_true", help="baca isi percakapan (pakai --last atau --url)")
-    ap.add_argument("message", nargs="?", default="")
+    ap.add_argument("message", nargs="?", default="", help="pesan; '-' = baca dari stdin")
     a = ap.parse_args()
+
+    if a.message == "-":
+        a.message = sys.stdin.read().strip()
 
     store = load_sessions()
     if a.sessions:
@@ -283,6 +287,8 @@ def main():
                 pg.goto(target, wait_until="domcontentloaded", timeout=60000)
                 wait_ready(pg, site, need_answer=a.read)
                 if a.read:
+                    if len(names) > 1:
+                        print("=====", nm, "=====")
                     print(read_chat(pg, nm, site))
                     print("URL:", pg.url)
                 elif a.probe:
@@ -290,6 +296,8 @@ def main():
                 else:
                     if not a.message:
                         print("pesan kosong"); sys.exit(1)
+                    if len(names) > 1:
+                        print("=====", nm, "=====")
                     print(send(pg, site, a.message, a.timeout))
                     print("URL:", pg.url)
                     if pg.url.rstrip("/") != site["url"].rstrip("/"):
