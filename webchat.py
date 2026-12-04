@@ -10,6 +10,7 @@ Contoh:
   ./webchat.py --site perplexity --last "lanjutkan"      # sesi terakhir situs itu
   ./webchat.py --url https://chat.deepseek.com/a/chat/s/ID "lanjut"  # sesi tertentu
   ./webchat.py --sessions                                # daftar sesi tersimpan
+  ./webchat.py --site chatgpt -f laporan.pdf "ringkas file ini"  # lampirkan file
   ./webchat.py --site perplexity --last --read           # baca isi percakapan
 """
 import argparse, json, os, shutil, sqlite3, sys, tempfile, time
@@ -187,7 +188,37 @@ def probe(page, site):
     return {"login_wall": hits, "input_found": sel}
 
 
-def send(page, site, message, timeout=90):
+FILE_INPUT_JS = """() => {
+  const ins = [...document.querySelectorAll('input[type=file]')];
+  // utamakan input tanpa filter accept (ChatGPT punya beberapa: gambar saja vs semua file)
+  const i = ins.findIndex(e => !e.accept) >= 0 ? ins.findIndex(e => !e.accept)
+          : ins.findIndex(e => e.multiple) >= 0 ? ins.findIndex(e => e.multiple) : 0;
+  return ins.length ? i : -1;
+}"""
+
+
+def attach(page, files):
+    idx = page.evaluate(FILE_INPUT_JS)
+    if idx < 0:
+        raise RuntimeError("tombol lampiran tidak ditemukan di halaman ini")
+    inp = page.locator("input[type=file]").nth(idx)
+    if len(files) > 1 and not inp.evaluate("e => e.multiple"):
+        raise RuntimeError("situs ini hanya menerima satu file per pesan")
+    inp.set_input_files(files)
+    # tunggu sampai nama file tampil sebagai lampiran
+    for f in files:
+        name = os.path.basename(f)
+        try:
+            page.get_by_text(name[:40], exact=False).first.wait_for(timeout=30000)
+        except Exception:
+            pass
+
+
+def input_text(el):
+    return el.evaluate("e => (e.value !== undefined ? e.value : e.innerText) || ''").strip()
+
+
+def send(page, site, message, timeout=90, files=None):
     el, _ = pick(page, site["input"])
     if not el:
         raise RuntimeError("kolom input tidak ditemukan, kemungkinan belum login")
@@ -195,6 +226,10 @@ def send(page, site, message, timeout=90):
     before = answer_blocks(page, site)
     n_before = len(before)
     old_last = before[-1].inner_text() if before else ""
+    if files:
+        # lampirkan dulu: DeepSeek membuat ulang kolom input setelah file dilampirkan
+        attach(page, files)
+        el, _ = pick(page, site["input"])
     el.click()
     if el.evaluate("e => e.tagName === 'TEXTAREA'"):
         el.fill(message)
@@ -202,7 +237,18 @@ def send(page, site, message, timeout=90):
         # insert_text: newline tidak memicu Enter, jadi pesan multi-baris tidak terkirim setengah
         page.keyboard.insert_text(message)
     time.sleep(0.4)
-    page.keyboard.press("Enter")
+    # situs mengabaikan Enter selama file masih diunggah: ulangi sampai kolom input kosong
+    t_end = time.time() + (120 if files else 10)
+    while True:
+        el, _ = pick(page, site["input"])
+        if not el:
+            break  # kolom input hilang = halaman sudah pindah ke percakapan
+        el.focus()
+        page.keyboard.press("Enter")
+        time.sleep(2)
+        el, _ = pick(page, site["input"])
+        if not el or not input_text(el) or time.time() > t_end:
+            break
     deadline = time.time() + timeout
     last, stable = "", 0
     while time.time() < deadline:
@@ -232,11 +278,17 @@ def main():
     ap.add_argument("--url", help="lanjutkan sesi dari URL percakapan (situs dideteksi otomatis)")
     ap.add_argument("--sessions", action="store_true", help="tampilkan sesi tersimpan")
     ap.add_argument("--read", action="store_true", help="baca isi percakapan (pakai --last atau --url)")
+    ap.add_argument("-f", "--file", action="append", default=[],
+                    help="lampirkan file (bisa diulang: -f a.pdf -f b.png)")
     ap.add_argument("message", nargs="?", default="", help="pesan; '-' = baca dari stdin")
     a = ap.parse_args()
 
     if a.message == "-":
         a.message = sys.stdin.read().strip()
+    files = [os.path.abspath(os.path.expanduser(f)) for f in a.file]
+    missing = [f for f in files if not os.path.isfile(f)]
+    if missing:
+        print("file tidak ditemukan:", missing); sys.exit(1)
 
     store = load_sessions()
     if a.sessions:
@@ -298,7 +350,7 @@ def main():
                         print("pesan kosong"); sys.exit(1)
                     if len(names) > 1:
                         print("=====", nm, "=====")
-                    print(send(pg, site, a.message, a.timeout))
+                    print(send(pg, site, a.message, a.timeout, files))
                     print("URL:", pg.url)
                     if pg.url.rstrip("/") != site["url"].rstrip("/"):
                         save_session(nm, pg.url)
